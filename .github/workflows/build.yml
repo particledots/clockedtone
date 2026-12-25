@@ -1,0 +1,105 @@
+name: Build Clocked Tone
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        run: |
+          cmake -S . -B build -DCT_ENGINE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+          set -o pipefail
+          for t in seq_test compare_test transposer_test; do
+            ./build/$t | tee $t.log || { grep FAIL $t.log | head -5 | sed "s/^/::error::$t: /"; exit 1; }
+            echo "::notice::$t: $(tail -n 2 $t.log | tr '\n' ' ')"
+          done
+
+  mac:
+    name: Build the plugin (macOS)
+    runs-on: macos-15-intel   # Apple silicon runners were not picking jobs up on 25 Dec 2026 (see Fractal-Garden); the build is universal either way
+    timeout-minutes: 60
+    permissions:
+      contents: write         # only for the private draft release in the last step
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          { cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j 4; } 2>&1 | tee build.log || { grep -E "error" build.log | head -10 | sed 's/^/::error::/'; exit 1; }
+      - name: Tests on the Mac
+        run: |
+          set -o pipefail
+          for t in seq_test compare_test transposer_test plugin_test panel_check; do
+            ./build/$t 2>&1 | tee $t.log || { grep FAIL $t.log | head -10 | sed "s/^/::error::$t: /"; exit 1; }
+            echo "::notice::$t: $(tail -n 2 $t.log | tr '\n' ' ')"
+          done
+          ./build/panel_check --snapshot pictures
+      - uses: actions/upload-artifact@v4
+        with: { name: window-pictures, path: pictures }
+      - name: Codes, universal, macOS version, signature
+        run: |
+          mkdir -p ClockedTone-macOS
+          cp -R build/ClockedTone_artefacts/Release/AU/ClockedTone.component ClockedTone-macOS/
+          cp -R build/ClockedTone_artefacts/Release/VST3/ClockedTone.vst3 ClockedTone-macOS/
+          AU=ClockedTone-macOS/ClockedTone.component
+          got=$(for k in type subtype manufacturer name; do /usr/libexec/PlistBuddy -c "Print :AudioComponents:0:$k" $AU/Contents/Info.plist; done | tr '\n' ' ')
+          echo "::notice::codes: $got"
+          [ "$got" = "aumi Cktn Pdot particledots: Clocked Tone " ] || { echo "::error::wrong codes"; exit 1; }
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' $AU/Contents/Info.plist)" = "com.particledots.clockedtone" ]
+          for b in $AU ClockedTone-macOS/ClockedTone.vst3; do
+            bin=$b/Contents/MacOS/ClockedTone
+            for a in arm64 x86_64; do
+              lipo -archs $bin | grep -q $a || { echo "::error::$b has no $a"; exit 1; }
+              min=$(vtool -arch $a -show-build $bin | awk '/minos|version/ {print $2; exit}')
+              echo "::notice::$b $a needs macOS $min"
+              [ "${min%%.*}" -le 11 ] || { echo "::error::needs macOS $min"; exit 1; }
+            done
+            codesign --force --deep --sign - $b
+            codesign --verify --deep --strict $b
+          done
+      - name: Apple's validator (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R ClockedTone-macOS/ClockedTone.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -v aumi Cktn Pdot > auval.log 2>&1 || true
+          tail -n 15 auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log || { grep -iE "fail|error" auval.log | head -8 | sed 's/^/::error::auval: /'; exit 1; }
+          echo "::notice::auval: AU VALIDATION SUCCEEDED"
+      - name: pluginval
+        timeout-minutes: 15
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip && unzip -q pv.zip -d pv
+          PV=$(find pv -type f -name pluginval -perm -u+x | head -n 1)
+          for p in ~/Library/Audio/Plug-Ins/Components/ClockedTone.component "$PWD/ClockedTone-macOS/ClockedTone.vst3"; do
+            "$PV" --strictness-level 8 --validate "$p" > pluginval.log 2>&1 || { tail -n 40 pluginval.log; grep -iE "fail|error" pluginval.log | head -8 | sed 's/^/::error::pluginval: /'; exit 1; }
+            echo "::notice::pluginval: $(basename "$p") passed at level 8"
+          done
+      - name: Package
+        run: |
+          cp tools/install/Install-Unofficial-Plugin.command tools/install/INSTALL.txt ClockedTone-macOS/
+          mkdir ClockedTone-macOS/Licences
+          cp third_party/CHOMPI-LICENSE.txt plugin/Fonts/OFL-Marcellus.txt plugin/Fonts/OFL-SpaceGrotesk.txt ClockedTone-macOS/Licences/
+          chmod +x ClockedTone-macOS/Install-Unofficial-Plugin.command
+          ditto -c -k --keepParent ClockedTone-macOS ClockedTone-macOS.zip
+          mkdir t && ditto -x -k ClockedTone-macOS.zip t
+          [ -x t/ClockedTone-macOS/Install-Unofficial-Plugin.command ] && [ -f t/ClockedTone-macOS/INSTALL.txt ] && codesign --verify --deep --strict t/ClockedTone-macOS/ClockedTone.component || { echo "::error::the zip is not complete"; exit 1; }
+          echo "::notice::zip: $(shasum -a 256 ClockedTone-macOS.zip)"
+      - uses: actions/upload-artifact@v4
+        with: { name: ClockedTone-macOS, path: ClockedTone-macOS.zip, if-no-files-found: error }
+      # a second way to get the zip: a private draft release (only people with access to the repo see it)
+      - name: Private draft release
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft and (.name | startswith("Clocked Tone test build"))) | .id'); do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+          gh release create "test-build-${GITHUB_RUN_NUMBER}" ClockedTone-macOS.zip --draft --target "$GITHUB_SHA" --title "Clocked Tone test build ${GITHUB_RUN_NUMBER}" --notes "The zip of this run. Draft: not public."

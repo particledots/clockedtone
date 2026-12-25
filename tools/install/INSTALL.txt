@@ -1,0 +1,12 @@
+CLOCKED TONE - how to install (Logic Pro, Apple silicon or Intel, macOS 11 or newer)
+
+1. Quit Logic.
+2. Unzip, and keep all the files together in one folder.
+3. Double-click  Install-Unofficial-Plugin.command
+   If macOS says it cannot be opened: System Settings (or System Preferences) > Privacy & Security > Open Anyway, then double-click it again.
+4. Type your Mac password when it asks (nothing shows while you type) and press Return.
+5. Open Logic. On a Software Instrument track click the MIDI FX slot:
+   Audio Units > particledots > Clocked Tone
+   If it is not there: Logic > Settings > Plug-in Manager > Reset & Rescan Selection.
+
+The installer puts ClockedTone.component in /Library/Audio/Plug-Ins/Components. Dotriaconta-tone is not touched.
