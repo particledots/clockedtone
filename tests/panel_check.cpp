@@ -211,10 +211,22 @@ int main(int argc, char** argv)
         CHECK(big.ed->getWidth() == 930, "ZOOM 75"); Win again(true); CHECK(again.ed->getWidth() == 930, "remembered");
     }
 
-    std::printf("a moving step is cheap to draw\n");
+    std::printf("a moving step is cheap to draw, and redrawing only that leaves the same picture as drawing everything\n");
     {
-        Win w; w.picture(); auto cost = [&](juce::Component& c) { juce::Image im(juce::Image::ARGB, c.getWidth(), c.getHeight(), true); const auto t = juce::Time::getHighResolutionTicks(); for (int i = 0; i < 20; ++i) { juce::Graphics g(im); c.paintEntireComponent(g, true); } return juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - t) * 50.0; };
-        const double live = cost(w.ed->melodyRings()) + cost(w.ed->transposeRing()) + cost(w.ed->adderView()); std::printf("  %.2f ms for the rings and the adder\n", live); CHECK(live < 25.0, "%.1f ms", live);
+        Win w; w.h.ppq = 32; w.set("seq_scale", 1); auto& m = w.ed->melodyRings(); auto& t = w.ed->transposeRing(); auto& a = w.ed->adderView();
+        auto draw = [](juce::Component& c, juce::Image& im, const juce::RectangleList<int>* only) { juce::Graphics g(im); if (only) { g.reduceClipRegion(*only); g.setColour(PdStyle::panel()); g.fillAll(); } c.paint(g); };
+        auto blank = [](juce::Component& c) { juce::Image im(juce::Image::RGB, c.getWidth(), c.getHeight(), true); juce::Graphics g(im); g.fillAll(PdStyle::panel()); return im; };
+        auto differ = [](const juce::Image& x, const juce::Image& y) { int n = 0; for (int j = 0; j < x.getHeight(); ++j) for (int i = 0; i < x.getWidth(); ++i) { const auto p = x.getPixelAt(i, j), q = y.getPixelAt(i, j); if (std::abs(p.getRed() - q.getRed()) + std::abs(p.getGreen() - q.getGreen()) + std::abs(p.getBlue() - q.getBlue()) > 24) ++n; } return n; };
+        w.play(0.05); auto im = blank(m), it = blank(t), ia = blank(a); draw(m, im, nullptr); draw(t, it, nullptr); draw(a, ia, nullptr);
+        double spent = 0; int moves = 0, bad = 0, before = m.playingStep(), trBefore = w.p.transposer().playingStep();
+        for (int i = 0; i < 40; ++i)
+        {
+            w.play(0.25); const int now = m.playingStep(), trNow = w.p.transposer().playingStep(); juce::RectangleList<int> rm, rt, ra;
+            for (int x : {before, now}) { rm.add(m.stepArea(x)); rm.add(m.middleArea(x)); } for (int x : {trBefore, trNow}) rt.add(t.stepArea(x)); rt.add(t.middleArea()); for (int n = 0; n < 5; ++n) ra.add(a.nodeArea(n));
+            const auto start = juce::Time::getHighResolutionTicks(); draw(m, im, &rm); if (trNow != trBefore) draw(t, it, &rt); draw(a, ia, &ra); spent += juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - start); ++moves;
+            auto fm = blank(m), ft = blank(t), fa = blank(a); draw(m, fm, nullptr); draw(t, ft, nullptr); draw(a, fa, nullptr); bad += differ(fm, im) + differ(ft, it) + differ(fa, ia); before = now; trBefore = trNow;
+        }
+        const double ms = spent * 1000.0 / moves; std::printf("  %.2f ms per step\n", ms); CHECK(ms < 25.0, "%.1f ms", ms); CHECK(bad == 0, "%d pixels differ", bad);
     }
     std::printf("panel_check: %lld checks, %d failed\n%s\n", checks, failures, failures ? "FAILED" : "PASS");
     return failures ? 1 : 0;

@@ -65,7 +65,7 @@ juce_add_plugin(ClockedTone
 target_sources(ClockedTone PRIVATE ${CT_SOURCES})
 target_compile_definitions(ClockedTone PUBLIC ${CT_DEFS})
 target_link_libraries(ClockedTone PRIVATE CTFonts ct_engine juce::juce_audio_utils juce::juce_audio_processors
-  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # ---- checks that drive the real plugin and its window without a host ----
 foreach(t plugin_test panel_check)

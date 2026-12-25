@@ -6,6 +6,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <CTFontData.h>
+#include <map>
+#include <tuple>
 
 namespace PdStyle
 {
@@ -29,11 +31,16 @@ namespace PdStyle
 
     inline constexpr float dimAlpha = 0.38f;   // a control that does nothing at the moment
 
+    // Laying out text is the slow part of drawing it, and the window shows the same few words again and again: laid-out lines are kept
+    // (window thread only) as long as a window is open.
+    struct LaidOut { juce::GlyphArrangement glyphs; float width = 0.0f; };
+
     struct Faces
     {
         juce::Typeface::Ptr regular = load(CTFontData::SpaceGroteskRegular_ttf, CTFontData::SpaceGroteskRegular_ttfSize);
         juce::Typeface::Ptr medium  = load(CTFontData::SpaceGroteskMedium_ttf, CTFontData::SpaceGroteskMedium_ttfSize);
         juce::Typeface::Ptr title   = load(CTFontData::MarcellusRegular_ttf, CTFontData::MarcellusRegular_ttfSize);
+        std::map<std::tuple<juce::String, void*, float, float>, LaidOut> lines;
         static juce::Typeface::Ptr load(const char* data, int size) { return juce::Typeface::createSystemTypefaceFor(data, (size_t) size); }
     };
 
@@ -56,11 +63,25 @@ namespace PdStyle
         return make(faces->title, size, spacing);
     }
 
-    inline float widthOf(const juce::String& s, const juce::Font& f)
+    inline const LaidOut& layOut(Faces& cache, const juce::String& s, const juce::Font& f)
     {
-        juce::GlyphArrangement ga;
-        ga.addLineOfText(f, s, 0.0f, 0.0f);
-        return ga.getBoundingBox(0, -1, true).getWidth();
+        if (cache.lines.size() > 3000) cache.lines.clear();
+        const std::tuple<juce::String, void*, float, float> key{s, f.getTypefacePtr().get(), f.getHeight(), f.getExtraKerningFactor()};
+        auto it = cache.lines.find(key);
+        if (it == cache.lines.end())
+        {
+            LaidOut l;
+            l.glyphs.addLineOfText(f, s, 0.0f, 0.0f);
+            l.width = l.glyphs.getBoundingBox(0, -1, true).getWidth();
+            it = cache.lines.emplace(key, std::move(l)).first;
+        }
+        return it->second;
+    }
+
+    inline float widthOf(const juce::String& s, const juce::Font& f) 
+    {
+        juce::SharedResourcePointer<Faces> faces;
+        return layOut(*faces, s, f).width;
     }
 
     // the given size, or a smaller one if the text would not fit in `room` (never below `least` x the size)
@@ -81,12 +102,12 @@ namespace PdStyle
     inline void textAt(juce::Graphics& g, const juce::String& s, const juce::Font& f, float x, float y, juce::Colour c,
                        juce::Justification just = juce::Justification::centred)
     {
-        const float w = widthOf(s, f);
+        juce::SharedResourcePointer<Faces> faces;
+        const auto& line = layOut(*faces, s, f);
+        const float w = line.width;
         const float left = just == juce::Justification::centredLeft ? x : just == juce::Justification::centredRight ? x - w : x - w * 0.5f;
-        juce::GlyphArrangement ga;
-        ga.addLineOfText(f, s, left, y);
         g.setColour(c);
-        ga.draw(g);
+        line.glyphs.draw(g, juce::AffineTransform::translation(left, y));
     }
 
     // lit = blue with a soft halo; off = a thin ring

@@ -10,6 +10,17 @@ juce::String intervalName(int semitones);
 struct RingShape
 {
     static constexpr float trackR = 112.0f, buttonR = 21.0f, numberR = 80.0f;
+    // a step button with its glow and its number; the middle of a ring with its read-out
+    static juce::Rectangle<int> area(juce::Point<float> centre, int slot, float s)
+    {
+        const auto n = at(centre, slot, numberR * s);
+        return juce::Rectangle<float>(60.0f * s, 60.0f * s).withCentre(at(centre, slot, trackR * s))
+            .getUnion(juce::Rectangle<float>(18.0f * s, 14.0f * s).withCentre(n)).getSmallestIntegerContainer();
+    }
+    static juce::Rectangle<int> middle(juce::Point<float> centre, float s)
+    {
+        return juce::Rectangle<float>(120.0f * s, 86.0f * s).withCentre(centre.translated(0.0f, 6.0f * s)).getSmallestIntegerContainer();
+    }
     static juce::Point<float> at(juce::Point<float> centre, int slot, float radius)
     {
         const float a = juce::MathConstants<float>::twoPi * (float) slot / 8.0f;
@@ -38,6 +49,8 @@ class MelodyRings : public juce::Component
     void setGlobalGate(float g) { if (g != globalGate_) { globalGate_ = g; if (lane_ == Lane::Gate) repaint(); } }
     void setLoopLength(int n) { if (n != loopLen_) { loopLen_ = n; repaint(); } } // 0 = the whole pattern; steps beyond it are dimmed
     juce::Point<float> stepCentre(int step) const; // in this component; the step must be on the shown page
+    juce::Rectangle<int> stepArea(int step) const;   // what has to be redrawn when that step changes (empty when it is on the other page)
+    juce::Rectangle<int> middleArea(int step) const; // the middle of the ring it is on
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
@@ -77,6 +90,8 @@ class TransposeRing : public juce::Component
     explicit TransposeRing(Transposer& t) : tr_(t) {}
     void refresh(int steps, bool on);
     juce::Point<float> stepCentre(int step) const;
+    juce::Rectangle<int> stepArea(int step) const;
+    juce::Rectangle<int> middleArea() const;
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
@@ -107,6 +122,7 @@ class AdderView : public juce::Component
     AdderView() { setInterceptsMouseClicks(false, false); }
     void refresh(const AdderReadout&, int keys, bool keysOn, bool transposeOn, bool scaleOn);
     void paint(juce::Graphics&) override;
+    juce::Rectangle<int> nodeArea(int node) const; // 0 melody, 1 transpose, 2 keys, 3 sum, 4 out
     juce::String shown() const { return text_[0] + " " + text_[1] + " " + text_[2] + " " + text_[3] + " " + text_[4]; } // for the checks
 
   private:

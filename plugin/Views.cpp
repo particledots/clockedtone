@@ -21,16 +21,17 @@ void clearStep(juce::Graphics& g, juce::Point<float> c, float s)
 }
 
 // one step button: `fill` 0..1 is the lane's value (used in every lane but the pitch), text in the middle, number beside it
-struct StepLook { bool playing = false, inUse = true, quiet = false, bright = true, pointed = false; float fill = -1.0f; bool dimBar = false; };
+struct StepLook { bool playing = false, inUse = true, quiet = false, bright = true, pointed = false; float fill = -1.0f; bool dimBar = false; float alpha = 1.0f; };
 
 void drawStep(juce::Graphics& g, juce::Point<float> c, juce::Point<float> numberAt, int number, const juce::String& words, const StepLook& k, float s)
 {
     const float r = RingShape::buttonR * s, line = juce::jmax(1.0f, s);
+    const float a = k.alpha;
     const juce::Rectangle<float> box(c.x - r, c.y - r, r * 2.0f, r * 2.0f);
     if (k.playing)
     {
-        g.setColour(lamp().withAlpha(0.13f)); g.fillEllipse(box.expanded(7.0f * s));
-        g.setColour(lamp().withAlpha(0.16f)); g.fillEllipse(box.expanded(3.5f * s));
+        g.setColour(lamp().withAlpha(0.13f * a)); g.fillEllipse(box.expanded(7.0f * s));
+        g.setColour(lamp().withAlpha(0.16f * a)); g.fillEllipse(box.expanded(3.5f * s));
     }
     if (!k.inUse)
     {
@@ -38,12 +39,12 @@ void drawStep(juce::Graphics& g, juce::Point<float> c, juce::Point<float> number
         p.addEllipse(box.reduced(0.5f));
         const float dashes[] = {2.0f * s, 3.0f * s};
         juce::PathStrokeType(0.8f * line).createDashedStroke(dotted, p, dashes, 2);
-        g.setColour(faint());
+        g.setColour(faint().withAlpha(a));
         g.fillPath(dotted);
     }
     else
     {
-        g.setColour(k.playing && k.fill < 0.0f ? lampFill() : cell());
+        g.setColour((k.playing && k.fill < 0.0f ? lampFill() : cell()).withAlpha(a));
         g.fillEllipse(box);
         if (k.fill > 0.0f)
         {
@@ -51,35 +52,35 @@ void drawStep(juce::Graphics& g, juce::Point<float> c, juce::Point<float> number
             juce::Graphics::ScopedSaveState save(g);
             g.reduceClipRegion(clip);
             const float h = box.getHeight() * juce::jmin(1.0f, k.fill);
-            g.setColour(k.playing ? lamp().withAlpha(0.55f) : gold().withAlpha(k.dimBar ? 0.22f : 0.45f));
+            g.setColour(k.playing ? lamp().withAlpha(0.55f * a) : gold().withAlpha((k.dimBar ? 0.22f : 0.45f) * a));
             g.fillRect(box.getX(), box.getBottom() - h, box.getWidth(), h);
         }
-        g.setColour(k.playing ? lamp() : gold().withAlpha(k.quiet ? 0.6f : 1.0f));
+        g.setColour(k.playing ? lamp().withAlpha(a) : gold().withAlpha((k.quiet ? 0.6f : 1.0f) * a));
         g.drawEllipse(box.reduced(0.5f), (k.playing ? 2.0f : 0.9f) * line);
-        textAt(g, words, fitted(words, r * 1.7f, 13.5f * s, 0.0f, true), c.x, c.y + 4.8f * s, k.quiet || !k.bright ? muted() : text());
+        textAt(g, words, fitted(words, r * 1.7f, 13.5f * s, 0.0f, true), c.x, c.y + 4.8f * s, (k.quiet || !k.bright ? muted() : text()).withAlpha(a));
     }
     if (k.pointed)
     {
-        g.setColour(text());
+        g.setColour(text().withAlpha(a));
         g.drawEllipse(box.reduced(2.5f * s), 1.3f * line);
     }
-    textAt(g, juce::String(number), font(9.5f * s), numberAt.x, numberAt.y + 3.4f * s, k.playing ? lamp() : k.inUse ? muted() : faint());
+    textAt(g, juce::String(number), font(9.5f * s), numberAt.x, numberAt.y + 3.4f * s, (k.playing ? lamp() : k.inUse ? muted() : faint()).withAlpha(a));
 }
 
-void drawTrack(juce::Graphics& g, juce::Point<float> c, float s)
+void drawTrack(juce::Graphics& g, juce::Point<float> c, float s, float alpha = 1.0f)
 {
     const float r = RingShape::trackR * s;
-    g.setColour(gold().withAlpha(0.55f));
+    g.setColour(gold().withAlpha(0.55f * alpha));
     g.drawEllipse(c.x - r, c.y - r, r * 2.0f, r * 2.0f, 0.8f * juce::jmax(1.0f, s));
 }
 
-void drawCentre(juce::Graphics& g, juce::Point<float> c, float s, const juce::String& top, const juce::String& mid, const juce::String& big, juce::Colour col, const juce::String& small = {})
+void drawCentre(juce::Graphics& g, juce::Point<float> c, float s, const juce::String& top, const juce::String& mid, const juce::String& big, juce::Colour col, const juce::String& small = {}, float alpha = 1.0f)
 {
     const float room = 96.0f * s;
-    textAt(g, top, fitted(top, room, 10.0f * s, 1.2f * s), c.x, c.y - 22.0f * s, muted());
-    textAt(g, mid, fitted(mid, room, 10.0f * s, 1.2f * s), c.x, c.y - 6.0f * s, goldText());
-    textAt(g, big, fitted(big, room, 28.0f * s, 0.0f, true, 0.5f), c.x, c.y + 26.0f * s, col);
-    if (small.isNotEmpty()) textAt(g, small, fitted(small, room, 8.5f * s, 0.8f * s), c.x, c.y + 42.0f * s, muted());
+    textAt(g, top, fitted(top, room, 10.0f * s, 1.2f * s), c.x, c.y - 22.0f * s, muted().withAlpha(alpha));
+    textAt(g, mid, fitted(mid, room, 10.0f * s, 1.2f * s), c.x, c.y - 6.0f * s, goldText().withAlpha(alpha));
+    textAt(g, big, fitted(big, room, 28.0f * s, 0.0f, true, 0.5f), c.x, c.y + 26.0f * s, col.withAlpha(alpha));
+    if (small.isNotEmpty()) textAt(g, small, fitted(small, room, 8.5f * s, 0.8f * s), c.x, c.y + 42.0f * s, muted().withAlpha(alpha));
 }
 } // namespace
 
@@ -96,6 +97,18 @@ juce::Point<float> MelodyRings::stepCentre(int step) const
     return RingShape::at(ringCentre(i / 8), i % 8, RingShape::trackR * scaleFactor());
 }
 
+juce::Rectangle<int> MelodyRings::stepArea(int step) const
+{
+    const int i = step - page_ * 16;
+    return i < 0 || i >= 16 ? juce::Rectangle<int>() : RingShape::area(ringCentre(i / 8), i % 8, scaleFactor());
+}
+
+juce::Rectangle<int> MelodyRings::middleArea(int step) const
+{
+    const int i = step - page_ * 16;
+    return i < 0 || i >= 16 ? juce::Rectangle<int>() : RingShape::middle(ringCentre(i / 8), scaleFactor());
+}
+
 int MelodyRings::stepAt(juce::Point<float> p) const
 {
     for (int i = 0; i < 16; ++i)
@@ -108,17 +121,23 @@ void MelodyRings::refresh()
     SeqStep fresh[StepSequencer::kMaxSteps];
     int len = 0, playing = -1;
     seq_.snapshot(fresh, len, playing);
-    bool changed = len != len_ || playing != playing_;
+    bool changed = len != len_;
     for (int i = 0; i < StepSequencer::kMaxSteps && !changed; ++i)
     {
         const auto& a = fresh[i]; const auto& b = steps_[i];
         changed = a.note != b.note || a.rest != b.rest || a.prob != b.prob || a.ratchet != b.ratchet || a.gate != b.gate || a.accent != b.accent
                   || a.octChance != b.octChance || a.condA != b.condA || a.condB != b.condB;
     }
-    if (!changed) return;
-    std::copy(std::begin(fresh), std::end(fresh), std::begin(steps_));
-    len_ = len; playing_ = playing;
-    repaint();
+    const int before = playing_;
+    playing_ = playing;
+    if (changed)
+    {
+        std::copy(std::begin(fresh), std::end(fresh), std::begin(steps_));
+        len_ = len;
+        repaint();
+    }
+    else if (before != playing) // only the light moved: redraw the two steps and the middle of their rings, nothing else
+        for (int i : {before, playing}) { repaint(stepArea(i)); repaint(middleArea(i)); }
 }
 
 void MelodyRings::setPage(int p)
@@ -207,6 +226,7 @@ void MelodyRings::paint(juce::Graphics& g)
         for (int slot = 0; slot < 8; ++slot)
         {
             const int i = page_ * 16 + ring * 8 + slot;
+            if (!g.clipRegionIntersects(stepArea(i))) continue;
             StepLook k;
             k.inUse = i < len_;
             k.playing = k.inUse && i == playing_;
@@ -219,11 +239,10 @@ void MelodyRings::paint(juce::Graphics& g)
             }
             const bool outside = k.inUse && i >= loop; // beyond STEPS: dimmed, still editable
             clearStep(g, RingShape::at(c, slot, RingShape::trackR * s), s);
-            if (outside) g.beginTransparencyLayer(0.4f);
+            if (outside) k.alpha = 0.4f;
             drawStep(g, RingShape::at(c, slot, RingShape::trackR * s), RingShape::at(c, slot, RingShape::numberR * s), i + 1, words, k, s);
-            if (outside) g.endTransparencyLayer();
         }
-        paintReadout(g, ring);
+        if (g.clipRegionIntersects(RingShape::middle(c, s))) paintReadout(g, ring);
     }
 }
 
@@ -335,6 +354,9 @@ void MelodyRings::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhe
 // ---- transpose --------------------------------------------------------------------------------------------------------
 juce::Point<float> TransposeRing::stepCentre(int step) const { return RingShape::at(ringCentre(), step, RingShape::trackR * scaleFactor()); }
 
+juce::Rectangle<int> TransposeRing::stepArea(int step) const { return step < 0 ? juce::Rectangle<int>() : RingShape::area(ringCentre(), step, scaleFactor()); }
+juce::Rectangle<int> TransposeRing::middleArea() const { return RingShape::middle(ringCentre(), scaleFactor()); }
+
 int TransposeRing::stepAt(juce::Point<float> p) const
 {
     for (int i = 0; i < Transposer::kSteps; ++i)
@@ -345,14 +367,16 @@ int TransposeRing::stepAt(juce::Point<float> p) const
 void TransposeRing::refresh(int steps, bool on)
 {
     const int playing = tr_.playingStep();
-    bool changed = playing != playing_ || steps != used_ || on != on_;
+    bool changed = steps != used_ || on != on_;
     for (int i = 0; i < Transposer::kSteps; ++i)
     {
         const int v = tr_.interval(i);
         if (v != value_[i]) { value_[i] = v; changed = true; }
     }
+    const int before = playing_;
     playing_ = playing; used_ = steps; on_ = on;
     if (changed) repaint();
+    else if (before != playing) { repaint(stepArea(before)); repaint(stepArea(playing)); repaint(middleArea()); }
 }
 
 void TransposeRing::paint(juce::Graphics& g)
@@ -360,23 +384,23 @@ void TransposeRing::paint(juce::Graphics& g)
     const float s = scaleFactor();
     const auto c = ringCentre();
     const int pointed = dragIdx_ >= 0 ? dragIdx_ : hover_;
-    if (!on_) g.beginTransparencyLayer(0.45f); // switched off: it adds nothing, but still moves and can be edited
-    drawTrack(g, c, s);
+    const float alpha = on_ ? 1.0f : 0.45f; // switched off: it adds nothing, but still moves and can be edited
+    drawTrack(g, c, s, alpha);
     for (int i = 0; i < Transposer::kSteps; ++i)
     {
+        if (!g.clipRegionIntersects(stepArea(i))) continue;
         StepLook k;
         k.playing = i == playing_;
         k.pointed = i == pointed;
         const bool outside = i >= used_;
         clearStep(g, stepCentre(i), s);
-        if (outside) g.beginTransparencyLayer(0.4f);
+        k.alpha = alpha * (outside ? 0.4f : 1.0f);
         drawStep(g, stepCentre(i), RingShape::at(c, i, RingShape::numberR * s), i + 1, intervalName(value_[i]), k, s);
-        if (outside) g.endTransparencyLayer();
     }
     const int shown = pointed >= 0 ? pointed : playing_;
-    if (shown < 0) textAt(g, "SEMITONES", font(13.0f * s, 1.0f * s, true), c.x, c.y + 5.0f * s, goldText());
-    else drawCentre(g, c, s, "STEP " + juce::String(shown + 1), "SEMITONES", intervalName(value_[shown]), text());
-    if (!on_) g.endTransparencyLayer();
+    if (!g.clipRegionIntersects(middleArea())) {}
+    else if (shown < 0) textAt(g, "SEMITONES", font(13.0f * s, 1.0f * s, true), c.x, c.y + 5.0f * s, goldText().withAlpha(alpha));
+    else drawCentre(g, c, s, "STEP " + juce::String(shown + 1), "SEMITONES", intervalName(value_[shown]), text(), {}, alpha);
 }
 
 void TransposeRing::mouseDown(const juce::MouseEvent& e)
@@ -413,10 +437,19 @@ void AdderView::refresh(const AdderReadout& a, int keys, bool keysOn, bool trans
     const juce::String none = juce::String::fromUTF8("\xe2\x80\x93");
     const juce::String t[5] = {a.valid ? noteName(a.melody) : none, a.valid ? intervalName(a.transpose) : none, intervalName(keys),
                                a.valid ? noteName(a.sum) : none, a.valid ? noteName(a.out) : none};
-    bool changed = a.sounding != sounding_ || keysOn != keysOn_ || transposeOn != transposeOn_ || scaleOn != scaleOn_;
-    for (int i = 0; i < 5; ++i) if (t[i] != text_[i]) { text_[i] = t[i]; changed = true; }
+    const bool touched[5] = {false, transposeOn != transposeOn_, keysOn != keysOn_, false, a.sounding != sounding_};
+    for (int i = 0; i < 5; ++i)
+        if (t[i] != text_[i] || touched[i]) { text_[i] = t[i]; repaint(nodeArea(i)); }
+    if (scaleOn != scaleOn_) repaint();
     sounding_ = a.sounding; keysOn_ = keysOn; transposeOn_ = transposeOn; scaleOn_ = scaleOn;
-    if (changed) repaint();
+}
+
+static constexpr float kNodeY[5] = {62, 148, 234, 360, 542};
+
+juce::Rectangle<int> AdderView::nodeArea(int i) const
+{
+    const float s = (float) getWidth() / 180.0f, r = i == 4 ? 28.0f : 24.0f;
+    return juce::Rectangle<float>(2.0f * r * s, 2.0f * r * s).withCentre({90.0f * s, kNodeY[i] * s}).getSmallestIntegerContainer();
 }
 
 void AdderView::paint(juce::Graphics& g)
@@ -431,7 +464,9 @@ void AdderView::paint(juce::Graphics& g)
         textAt(g, t, font(12.0f * s), x, (y + 4.2f) * s, goldText());
     };
     sign(96, "+"); sign(182, "+"); sign(308, "=");
-    auto node = [&](float y, float r, const char* label, const juce::String& words, bool lit, bool dim) {
+    auto node = [&](int i, float r, const char* label, const juce::String& words, bool lit, bool dim) {
+        const float y = kNodeY[i];
+        if (!g.clipRegionIntersects(nodeArea(i).withTop(nodeArea(i).getY() - juce::roundToInt(18.0f * s)))) return;
         const float R = r * s, cy = y * s;
         g.setColour(lit ? lampFill() : cell());
         g.fillEllipse(x - R, cy - R, R * 2.0f, R * 2.0f);
@@ -440,11 +475,11 @@ void AdderView::paint(juce::Graphics& g)
         textAt(g, words, fitted(words, R * 1.7f, 15.0f * s, 0.0f, true), x, cy + 5.5f * s, dim ? muted() : text());
         textAt(g, label, font(9.5f * s, 1.2f * s), x, cy - R - 7.0f * s, goldText());
     };
-    node(62, 21, "MELODY", text_[0], false, false);
-    node(148, 21, "TRANSPOSE", text_[1], false, !transposeOn_);
-    node(234, 21, "KEYS", text_[2], false, !keysOn_);
-    node(360, 21, "SUM", text_[3], false, false);
+    node(0, 21, "MELODY", text_[0], false, false);
+    node(1, 21, "TRANSPOSE", text_[1], false, !transposeOn_);
+    node(2, 21, "KEYS", text_[2], false, !keysOn_);
+    node(3, 21, "SUM", text_[3], false, false);
     textAt(g, "SNAP TO SCALE", font(9.5f * s, 1.2f * s), x, 413.0f * s, scaleOn_ ? goldText() : muted());
-    node(542, 25, "OUT", text_[4], sounding_, false);
+    node(4, 25, "OUT", text_[4], sounding_, false);
     textAt(g, "TO LOGIC", font(9.5f * s, 1.2f * s), x, 589.0f * s, muted());
 }
