@@ -6,8 +6,8 @@ eight. The other moves that melody up and down by up to eight intervals. An adde
 It is inspired by particledots' own Eurorack patch: two linked sequencers making one 16-step melody, a third one transposing it, and a
 precision adder summing the two. It is not a copy of any module and is not affiliated with any maker.
 
-**Status: build 2 (0.2.0), with presets. Not yet tested in Logic.** Build 1 (0.1.0) was tested in Logic Pro on both test Macs on
-25 December 2026, no issues. Projects saved with build 1 open and play the same in build 2 (checked note by note, see "How it is made").
+**Status: finished. Version 0.2.0 (build 2) was tested in Logic Pro on the Intel Mac on 25 December 2026, no issues.** Build 1 (0.1.0) was
+tested on both test Macs (M4 Mac mini and Intel Mac) the same day, no issues. Projects saved with build 1 open and play the same in build 2.
 
 Contents: [Install](#install) | [First notes](#first-notes) | [Melody](#melody) | [Transpose](#transpose) | [Adder](#adder) |
 [Presets](#presets) | [What is saved where](#what-is-saved-where) | [Controls for automation](#controls-for-automation) |
@@ -189,7 +189,7 @@ Logic can automate 34 controls. The steps, the slots, CHAIN, AT LOOP END and the
 - Codes: `aumi Cktn Pdot`, bundle `com.particledots.clockedtone`. Never change them.
 
 ## Later (ideas outside the approved plan)
-- (empty)
+- More factory presets, or changes to the twelve, when particledots asks for them.
 
 ## Where things come from
 - The melody sequencer, the look and the ZOOM menu are copied from particledots' dotriaconta-tone 0.31.1

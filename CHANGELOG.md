@@ -11,6 +11,14 @@
 The 34 controls, the names, the codes and the window's layout are those of build 1. Projects saved with build 1 open and play the same: 24 of them,
 saved with the code of build 1, are compared note by note at every build.
 
+Tested in Logic by particledots on 25 December 2026, no issues found:
+- Mac: Intel Mac (macOS 12.7.8, Logic Pro 10.7.8).
+- It installs over build 1, and a project saved with build 1 looks and sounds as before.
+- All twelve factory presets are kept as they are. No note hangs after Stop.
+- SAVE works, also typing a name with spaces, without Logic reacting to the keys. Replacing asks first.
+- A saved preset is in the menu of another project and loads there. Loading asks first when there are unsaved changes, and CANCEL keeps them.
+- DELETE removes the preset from the menu.
+
 ## 0.1.0 (build 1, milestone 1)
 
 First build: the melody sequencer of dotriaconta-tone 0.31.1 (without its GRID, RING and 2 RINGS views: two rings of eight instead), the
