@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <vector>
 #include "../engine/StepSequencer.h"
 
 // Clocked Tone: an AU MIDI effect. The melody sequencer (StepSequencer) asks the transpose sequencer (Transposer) for an interval at
@@ -75,9 +76,35 @@ class ClockedToneProcessor : public juce::AudioProcessor
     void clearTranspose();
     void randomizeTranspose();                        // -12..+12; with a scale set, only intervals of that scale
 
-    /** INIT: every control at its default except PLAY, SYNC and MUTE, and the starting patterns in the two current slots. */
+    // ---- presets (message thread; PluginPresets.cpp) ----
+    // A preset is the melody and transpose patterns that are playing, the MIDI XPOSE amount and every control except PLAY, SYNC and MUTE.
+    // Loading one replaces the patterns in the two current slots and nothing else: not the other slots, CHAIN, its counts or AT LOOP END.
+    // Pattern and settings change together: no note is played with half of each.
+    enum class PresetKind { None, Init, Factory, User };          // None: a project that was opened, or a preset that was deleted
+    struct UserPreset { juce::String name; juce::File file; };
+    static constexpr int kPresetNameLength = 24;
+
+    /** INIT: the defaults and the starting patterns. */
     void loadInit();
-    bool isInit() const;
+    bool isInit() const;                                          // what is playing now is INIT, however it came about
+    static int numFactoryPresets();
+    static juce::String factoryPresetName(int index);
+    bool loadFactoryPreset(int index);
+    std::vector<UserPreset> listUserPresets() const;              // by name; the files in the folder, so a renamed or copied file counts
+    bool loadUserPreset(const juce::String& name);                // false: the file is gone or is not a preset; nothing has changed then
+    bool userPresetExists(const juce::String& name) const;
+    /** Saves what is playing under `name` (cleaned with cleanPresetName), replacing a preset of that name. On failure `error` says why. */
+    bool saveUserPreset(const juce::String& name, juce::String& error);
+    bool deleteUserPreset(const juce::String& name);              // to the Trash; what is playing stays
+    static juce::String cleanPresetName(const juce::String& name); // without what a file name cannot hold, at most kPresetNameLength letters
+    static bool isReservedPresetName(const juce::String& name);   // INIT and the factory names
+    juce::String suggestPresetName() const;                       // the loaded preset of your own, or the first free "My preset n"
+    PresetKind getPresetKind() const;
+    juce::String getPresetName() const;
+    bool isPresetModified() const;                                // what is playing is no longer the preset that was loaded or saved
+    bool hasUnsavedChanges() const;                               // loading another preset would lose something
+    juce::File getPresetFolder() const;
+    void setPresetFolder(const juce::File& f) { presetFolderOverride_ = f; }  // tests use their own folder
     static const char* initMelody();
     static const char* initTranspose();
 
@@ -93,6 +120,7 @@ class ClockedToneProcessor : public juce::AudioProcessor
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     SeqSettings readSettings() const;
     void run(juce::MidiBuffer& midi, int numSamples, bool bypassed);
+    juce::File dataFolder() const;                    // ~/Library/Application Support/particledots/ClockedTone
 
     // the raw values of the controls, looked up once (the audio thread should not search by name)
     enum P { play, sync, div, gate, mute, loop, dir, ends, prob, seed, scale, root, xpose, swing, accent, octmode, cw0, runMin = cw0 + 6, runMax,
@@ -100,6 +128,38 @@ class ClockedToneProcessor : public juce::AudioProcessor
     std::array<std::atomic<float>*, kNumParams> raw_ {};
     float value(P p) const { return raw_[(size_t) p]->load(std::memory_order_relaxed); }
     int   whole(P p) const { return juce::roundToInt(value(p)); } // rounded, not cut: a stored whole number can be 59.999996
+
+    // presets
+    struct PresetData
+    {
+        std::array<float, kNumParams> value {};       // 0..1 as the host sees it; PLAY, SYNC and MUTE are not used
+        std::string melody, transpose;
+        int keys = 0;
+    };
+    static bool inPreset(int i) { return i != play && i != sync && i != mute; }
+    juce::RangedAudioParameter& param(int i) const { return *params_[(size_t) i]; }
+    PresetData initData() const;
+    PresetData factoryData(int index) const;
+    PresetData currentData() const;
+    std::unique_ptr<juce::XmlElement> toXml(const PresetData&) const;
+    bool fromXml(const juce::XmlElement*, PresetData&) const;
+    void applyPreset(const PresetData&);
+    bool differs(const PresetData&) const;
+    void setCurrentPreset(PresetKind, const juce::String& name, const PresetData&);
+    void presetToState(juce::ValueTree& state) const;
+    void presetFromState(const juce::ValueTree& state);
+    std::array<juce::RangedAudioParameter*, kNumParams> params_ {};
+    mutable juce::CriticalSection presetLock_;        // guards the three below; nothing else is locked inside it
+    PresetKind presetKind_ = PresetKind::Init;
+    juce::String presetName_;
+    PresetData presetData_;                           // as it was loaded or saved
+    juce::File presetFolderOverride_;
+
+    // While a preset is being loaded the controls change one after the other; the audio thread goes on with frozen_ until the last one and
+    // the patterns are in. The message thread holds swapLock_ only to freeze and to put the patterns in (microseconds).
+    juce::SpinLock swapLock_;
+    bool settingsFrozen_ = false;
+    SeqSettings frozen_;
 
     double sampleRate_ = 48000.0;
     mutable StepSequencer seq_;                       // (mutable: the const slot getters first collect a switch the audio thread has made)

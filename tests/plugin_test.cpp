@@ -1,9 +1,11 @@
 // Drives the real plugin the way Logic does (tempo, position, time signature, play, stop, cycle, bypass, projects saved and opened)
 // and looks at the MIDI that comes out.
 #include "../plugin/PluginEditor.h"
+#include "../plugin/FactoryPresets.h"
 #include <cstdio>
 #include <map>
 #include <random>
+#include <set>
 #include <thread>
 
 static int failures = 0; static long long checks = 0;
@@ -61,9 +63,189 @@ static void randomise(ClockedToneProcessor& p, std::mt19937& r)
     p.setChain(r() % 2); p.setSlotAtLoopEnd(r() % 2); p.setKeyTranspose((int) (r() % 40) - 20);
 }
 
-int main()
+// ---- projects saved by build 1 (0.1.0) and the notes it played from them: tests/golden/build1-projects.txt ----
+// The file was written by this same function compiled with the code of build 1 (commit ef0bc81): plugin_test --write-build1 FILE
+static void playBuild1(Rig& r, bool freeSync)
+{
+    if (freeSync) r.set("seq_play", 1);
+    r.h.playing = true; r.h.bpm = 113; r.h.ppq = 3; r.quarters(9, 500); r.h.ppq = 1; r.quarters(7, 500); // (a cycle jump on the way)
+    r.h.playing = false; if (freeSync) r.set("seq_play", 0); r.block(64);
+}
+static void writeBuild1(const juce::File& f)
+{
+    juce::String s; std::mt19937 rng(2026);
+    for (int run = 0; run < 24; ++run)
+    {
+        Rig a; const bool freeSync = run % 6 == 5;
+        if (run > 0) { randomise(a.p, rng); a.set("seq_seed", 1 + (float) (rng() % 99)); a.set("seq_mute", 0); a.set("seq_sync", freeSync ? 0.f : 1.f); a.set("seq_divide", 1 + (float) (run % 2)); a.set("seq_prob", 0.5f + 0.02f * (float) run); a.set("seq_div", (float) (run % 3 == 0 ? 3 : 2)); a.set("tr_divide", 1 + (float) (run % 3)); a.set("tr_every", 1 + (float) (run % 9)); if (a.p.sequencer().length() < 5) a.p.sequencer().deserialize("60:100,r,67:90:x3,64:80:50,62:70:a:o50"); }
+        const auto m = save(a.p); Rig b; b.p.setStateInformation(m.getData(), (int) m.getSize()); playBuild1(b, freeSync);
+        s << "PROJECT " << (freeSync ? 1 : 0) << " " << m.toBase64Encoding() << "\n";
+        for (auto& e : b.ev) s << e.t << " " << (e.on ? 1 : 0) << " " << e.note << " " << e.vel << "\n";
+    }
+    f.replaceWithText(s);
+}
+
+static void checkBuild1()
+{
+    juce::StringArray lines; lines.addLines(juce::File(CT_GOLDEN_DIR).getChildFile("build1-projects.txt").loadFileAsString());
+    int projects = 0; long long notes = 0;
+    for (int i = 0; i < lines.size();)
+    {
+        if (!lines[i].startsWith("PROJECT ")) { ++i; continue; }
+        const auto head = juce::StringArray::fromTokens(lines[i++], " ", ""); std::vector<Ev> want;
+        for (; i < lines.size() && lines[i].isNotEmpty() && !lines[i].startsWith("PROJECT "); ++i) { const auto t = juce::StringArray::fromTokens(lines[i], " ", ""); want.push_back({t[0].getLargeIntValue(), t[1] == "1", t[2].getIntValue(), t[3].getIntValue(), 1}); }
+        juce::MemoryBlock m; CHECK(m.fromBase64Encoding(head[2]), "readable"); ++projects; notes += (long long) want.size() / 2;
+        Rig b; b.p.setStateInformation(m.getData(), (int) m.getSize());
+        CHECK(b.p.getPresetKind() == ClockedToneProcessor::PresetKind::None && b.p.hasUnsavedChanges() == (projects != 1), "a build 1 project has no preset (project %d)", projects);
+        // every value, pattern, slot and count comes back, and is saved again as build 1 saved it
+        CHECK(asText(save(b.p)) == asText(m), "build 1 project %d: saved again, it is the same", projects);
+        playBuild1(b, head[1] == "1");
+        bool same = b.ev.size() == want.size(); for (size_t k = 0; same && k < want.size(); ++k) same = std::abs(b.ev[k].t - want[k].t) <= 1 && b.ev[k].on == want[k].on && b.ev[k].note == want[k].note && b.ev[k].vel == want[k].vel;
+        CHECK(same, "build 1 project %d plays the same notes (%d, %d)", projects, (int) want.size(), (int) b.ev.size()); CHECK(b.nothingLeftOn(), "nothing left on");
+    }
+    CHECK(projects == 24 && notes > 1000, "%d projects, %lld notes", projects, notes); std::printf("  %d projects, %lld notes\n", projects, notes);
+}
+
+using Kind = ClockedToneProcessor::PresetKind;
+static juce::File presetScratch() { return juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("clockedtone_plugin_test_presets"); }
+// everything a preset must leave alone: PLAY, SYNC, MUTE, the other slots, CHAIN, counts, AT LOOP END
+static juce::String theRest(ClockedToneProcessor& p)
+{
+    auto x = juce::AudioProcessor::getXmlFromBinary(save(p).getData(), (int) save(p).getSize()); juce::String s;
+    for (auto* id : {"slotLoopEnd", "chainOn", "chainRep", "patCur", "trCur"}) s << id << "=" << x->getStringAttribute(id) << ";";
+    for (int i = 0; i < 16; ++i) s << x->getStringAttribute("pat" + juce::String(i)) << ";"; for (int i = 0; i < 8; ++i) s << x->getStringAttribute("tr" + juce::String(i)) << ";";
+    for (auto* id : {"seq_play", "seq_sync", "seq_mute"}) s << p.apvts.getRawParameterValue(id)->load() << ";"; return s;
+}
+static juce::String theSound(ClockedToneProcessor& p)
+{
+    juce::String s; for (auto* q : p.getParameters()) { auto* r = dynamic_cast<juce::RangedAudioParameter*>(q); if (r->paramID != "seq_play" && r->paramID != "seq_sync" && r->paramID != "seq_mute") s << r->paramID << "=" << juce::String(r->convertFrom0to1(r->getValue()), 3) << ";"; }
+    return s << p.sequencer().serialize() << ";" << p.transposer().serialize() << ";" << p.getKeyTranspose();
+}
+
+static void checkPresets()
+{
+    std::printf("factory presets: what each one says it does\n");
+    CHECK(ClockedToneProcessor::numFactoryPresets() == 12, "twelve");
+    std::set<juce::String> names, sounds;
+    for (int n = 0; n < ClockedToneProcessor::numFactoryPresets(); ++n)
+    {
+        const auto& f = FactoryPresets::kAll[n]; Rig r; auto& p = r.p; CHECK(names.insert(f.name).second && juce::String(f.name).length() <= 24, "%s: name", f.name);
+        for (const auto& item : juce::StringArray::fromTokens(f.settings, ";", ""))
+        {
+            const auto id = item.upToFirstOccurrenceOf("=", false, false).trim(), words = item.fromFirstOccurrenceOf("=", false, false).trim(); auto* q = p.apvts.getParameter(id);
+            CHECK(q != nullptr && id != "seq_play" && id != "seq_sync" && id != "seq_mute", "%s: %s", f.name, id.toRawUTF8()); if (q == nullptr) continue;
+            if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c->choices.contains(words), "%s: %s has no '%s'", f.name, id.toRawUTF8(), words.toRawUTF8());
+        }
+        CHECK(p.loadFactoryPreset(n), "loads"); CHECK(p.sequencer().serialize() == f.melody && p.transposer().serialize() == f.transpose, "%s: patterns as written: %s", f.name, p.sequencer().serialize().c_str());
+        for (const auto& item : juce::StringArray::fromTokens(f.settings, ";", "")) { auto* q = p.apvts.getParameter(item.upToFirstOccurrenceOf("=", false, false).trim()); const auto words = item.fromFirstOccurrenceOf("=", false, false).trim();
+            if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c->getCurrentChoiceName() == words, "%s: %s", f.name, item.toRawUTF8()); else if (auto* b = dynamic_cast<juce::AudioParameterBool*>(q)) CHECK(b->get() == (words == "On"), "%s: %s", f.name, item.toRawUTF8()); else CHECK(std::abs(q->convertFrom0to1(q->getValue()) - words.getFloatValue()) < 1e-3f, "%s: %s", f.name, item.toRawUTF8()); }
+        CHECK(sounds.insert(theSound(p)).second && !p.isPresetModified() && !p.hasUnsavedChanges() && p.getPresetKind() == Kind::Factory && p.getPresetName() == f.name, "%s is the current preset", f.name);
+        r.h.playing = true; r.quarters(64 * 4); const auto v = r.notes(); CHECK(v.size() > 60, "%s plays: %d notes in 64 bars", f.name, (int) v.size());
+        int lo = 127, hi = 0; bool inKey = true; for (int x : v) { lo = std::min(lo, x); hi = std::max(hi, x); inKey = inKey && StepSequencer::inScale(x, 0, 0); }
+        CHECK(inKey, "%s stays in C major / A minor", f.name); CHECK(lo >= 36 && hi <= 100, "%s: from %d to %d", f.name, lo, hi);
+        r.h.playing = false; r.block(64); CHECK(r.nothingLeftOn(), "%s: nothing left on", f.name); std::printf("  %-15s %4d notes in 64 bars, %d to %d\n", f.name, (int) v.size(), lo, hi);
+    }
+    // the note played at each step of a 1/16 grid (or what `per` says), -1 where nothing starts
+    auto grid = [](const char* name, int bars, double per = 0.25, std::vector<int>* vel = nullptr) {
+        Rig r; for (int i = 0; i < 12; ++i) if (juce::String(FactoryPresets::kAll[i].name) == name) r.p.loadFactoryPreset(i);
+        r.h.playing = true; r.quarters(bars * 4.0); const double step = per * 0.5 * r.sr; std::vector<int> g((size_t) std::llround(bars * 4.0 / per), -1); if (vel) vel->assign(g.size(), 0);
+        for (auto& e : r.ev) if (e.on) { const auto k = (size_t) std::floor((double) e.t / step + 0.01); if (k < g.size() && g[k] < 0) { g[k] = e.note; if (vel) (*vel)[k] = e.vel; } } return g; };
+    auto chords = [&](const char* name, int bars, int barsEach) { std::vector<std::set<int>> c; const auto g = grid(name, bars, 0.5); for (int b = 0; b < bars; b += barsEach) { std::set<int> s; for (int i = b * 8; i < (b + barsEach) * 8; ++i) if (g[(size_t) i] >= 0) s.insert(g[(size_t) i] % 12); c.push_back(s); } return c; };
+    using C = std::vector<std::set<int>>;
+    CHECK(chords("Chord Walk", 8, 1) == (C{{0, 4, 7}, {9, 0, 4}, {5, 9, 0}, {7, 11, 2}, {0, 4, 7}, {9, 0, 4}, {5, 9, 0}, {7, 11, 2}}), "Chord Walk: C, Am, F, G");
+    CHECK(chords("Falling Fifths", 16, 2) == (C{{9, 0, 4}, {2, 5, 9}, {7, 11, 2}, {0, 4, 7}, {5, 9, 0}, {11, 2, 5}, {4, 7, 11}, {9, 0, 4}}), "Falling Fifths: the eight chords");
+    // the shortest number of bars after which it repeats (over twice that length)
+    auto repeats = [&](const char* name, int bars, std::vector<int> shorter) { std::vector<int> v2; auto g = grid(name, bars * 2, 0.25, &v2); auto at = [&](int b) { const size_t k = (size_t) b * 16; for (size_t i = 0; i + k < g.size(); ++i) if (g[i] != g[i + k] || v2[i] != v2[i + k]) return false; return true; }; if (!at(bars)) return false; for (int b : shorter) if (at(b)) return false; return true; };
+    CHECK(repeats("Seven Drift", 56, {7, 8, 14, 28}), "Seven Drift repeats after 56 bars, not sooner");
+    CHECK(repeats("Long Story", 48, {2, 8, 12, 16, 24}), "Long Story repeats after 48 bars, not sooner");
+    { const auto g = grid("Rack Patch", 8); const int tr[] = {0, 7, 5, 12, 7, -5, 0, -7}; bool ok = true; for (int i = 0; i < 128; ++i) ok = ok && g[(size_t) i] - g[(size_t) (i % 16)] == tr[i / 16]; CHECK(ok && std::count(g.begin(), g.end(), -1) == 0, "Rack Patch: no rests, shifted after every pass"); }
+    { const auto g = grid("Mirror Walk", 1); bool ok = true; for (int i = 0; i < 8; ++i) ok = ok && g[(size_t) i] == g[(size_t) (15 - i)] && (i == 0 || g[(size_t) i] > g[(size_t) (i - 1)]); CHECK(ok, "Mirror Walk: forwards, then backwards, in one bar"); }
+    { const auto a = grid("Loaded Dice", 32), b = grid("Loaded Dice", 32); CHECK(a == b, "Loaded Dice: the same every time"); CHECK(std::count(a.begin(), a.end(), -1) > 100, "and some steps stay silent"); }
+    CHECK(grid("Weather", 32) != grid("Weather", 32), "Weather: different every time");
+    { const auto g = grid("Triplet Tide", 2, 1.0 / 3.0); CHECK(std::count(g.begin(), g.end(), -1) == 0, "Triplet Tide: twelve to the bar"); std::set<int> a, b; for (int i = 0; i < 3; ++i) a.insert(g[(size_t) i] % 12); for (int i = 6; i < 9; ++i) b.insert(g[(size_t) i] % 12); CHECK(a == (std::set<int>{9, 0, 4}) && b == (std::set<int>{5, 9, 0}), "and another chord after half a bar"); }
+    { Rig r; for (int i = 0; i < 12; ++i) if (juce::String(FactoryPresets::kAll[i].name) == "Octave Rain") r.p.loadFactoryPreset(i); r.h.playing = true; r.quarters(8); int low = 0; for (int n : r.notes()) low += n < 72; CHECK(low > 0, "Octave Rain: some notes fall an octave"); }
+
+    std::printf("loading a preset leaves PLAY, SYNC, MUTE, the other slots, CHAIN and AT LOOP END alone\n");
+    const auto folder = presetScratch(); folder.deleteRecursively();
+    {
+        std::mt19937 rng(11);
+        for (int run = 0; run < 60; ++run)
+        {
+            Rig r; r.p.setPresetFolder(folder); randomise(r.p, rng); r.set("seq_play", (float) (run % 2)); const auto rest = theRest(r.p); r.h.playing = run % 3 != 0; r.p.setChain(false); r.block(512); const auto rest2 = theRest(r.p);
+            if (run % 4 == 0) r.p.loadInit(); else CHECK(r.p.loadFactoryPreset(run % 12), "loads");
+            CHECK(theRest(r.p) == rest2, "run %d: the rest is untouched", run); CHECK(!r.p.isPresetModified(), "and it is the preset"); juce::ignoreUnused(rest);
+            r.quarters(4); r.h.playing = false; r.set("seq_play", 0); r.block(64); CHECK(r.nothingLeftOn(), "nothing left on");
+        }
+        // CHAIN goes on to the next slot after a preset was loaded; a queued switch is dropped
+        Rig c; c.p.loadFactoryPreset(0); c.p.selectPatternSlot(1); c.p.sequencer().deserialize("90:100"); c.p.selectPatternSlot(0); c.p.setChain(true); c.h.playing = true; c.quarters(2); c.p.loadFactoryPreset(4); c.quarters(4); CHECK(c.p.patternSlotHasSteps(1) && std::count_if(c.ev.begin(), c.ev.end(), [](const Ev& e) { return e.on && e.note > 80; }) > 0, "CHAIN goes on");
+        Rig q; q.p.selectPatternSlot(1); q.p.sequencer().deserialize("90:100"); q.p.selectPatternSlot(0); q.p.setSlotAtLoopEnd(true); q.h.playing = true; q.quarters(1); q.p.requestPatternSlot(1); q.p.loadFactoryPreset(0); q.quarters(8); CHECK(q.p.getPatternSlot() == 0 && q.p.sequencer().serialize() == FactoryPresets::kAll[0].melody, "a waiting switch is dropped");
+    }
+
+    std::printf("your own presets: save, load, replace, delete, and the names\n");
+    {
+        folder.deleteRecursively(); std::mt19937 rng(5); juce::String err; Rig a; auto& p = a.p; p.setPresetFolder(folder);
+        CHECK(p.listUserPresets().empty() && p.suggestPresetName() == "My preset 1", "none yet");
+        for (int i = 0; i < 25; ++i)
+        {
+            randomise(p, rng); const auto sound = theSound(p); const auto name = "Test " + juce::String(i); const auto rest = theRest(p); CHECK(p.saveUserPreset(name, err), "%s", err.toRawUTF8());
+            CHECK(theSound(p) == sound && theRest(p) == rest, "saving changes nothing"); CHECK(p.getPresetKind() == Kind::User && p.getPresetName() == name && !p.isPresetModified() && !p.hasUnsavedChanges(), "it is the current preset");
+            Rig b; b.p.setPresetFolder(folder); randomise(b.p, rng); const auto rest2 = theRest(b.p); CHECK(b.p.loadUserPreset(name) && theSound(b.p) == sound, "another project gets the same (%d)", i); CHECK(theRest(b.p) == rest2, "and keeps the rest"); CHECK(!b.p.isPresetModified() && b.p.getPresetName() == name, "current there too");
+        }
+        CHECK(p.listUserPresets().size() == 25 && p.listUserPresets()[2].name == "Test 2" && p.listUserPresets()[10].name == "Test 10", "in order");
+        // * and back
+        p.loadFactoryPreset(3); const float was = a.get("seq_gate"); a.set("seq_gate", 0.1f); CHECK(p.isPresetModified() && p.hasUnsavedChanges(), "changed"); a.set("seq_gate", was); CHECK(!p.isPresetModified(), "changed back");
+        for (auto* id : {"seq_play", "seq_sync", "seq_mute"}) { a.set(id, 1 - a.get(id)); CHECK(!p.isPresetModified(), "%s is not part of it", id); }
+        p.transposer().setInterval(7, 11); CHECK(p.isPresetModified(), "an interval"); p.loadFactoryPreset(3); p.sequencer().toggleRest(0); CHECK(p.isPresetModified(), "a step"); p.loadFactoryPreset(3); CHECK(!p.isPresetModified(), "loading it again undoes that"); p.setKeyTranspose(4); CHECK(p.isPresetModified(), "the key amount");
+        CHECK(p.saveUserPreset("With key", err), "saved"); p.loadInit(); CHECK(p.getKeyTranspose() == 0 && p.loadUserPreset("with KEY") && p.getKeyTranspose() == 4, "the key amount comes back");
+        // replace, in another spelling: one file, the new contents
+        const auto n = p.listUserPresets().size(); p.loadFactoryPreset(6); CHECK(p.userPresetExists("test 3") && p.saveUserPreset("TEST 3", err) && p.listUserPresets().size() == n && p.getPresetName() == "Test 3", "replaced"); p.loadInit(); p.loadUserPreset("Test 3"); CHECK(p.sequencer().serialize() == FactoryPresets::kAll[6].melody, "with the new contents");
+        CHECK(p.suggestPresetName() == "Test 3", "the loaded one is suggested"); p.loadInit(); CHECK(p.saveUserPreset("My preset 1", err), "saved"); p.loadInit(); CHECK(p.suggestPresetName() == "My preset 2", "the next number");
+        // names
+        CHECK(!p.saveUserPreset("  ", err) && err.isNotEmpty(), "no name"); for (auto* x : {"init", "Rack Patch", "SEVEN drift", " Weather "}) CHECK(!p.saveUserPreset(x, err), "%s is taken", x);
+        CHECK(ClockedToneProcessor::cleanPresetName(" ..a/b:c*d?\"e<f>g|h\\i\n ") == "abcdefghi", "cleaned"); CHECK(ClockedToneProcessor::cleanPresetName(juce::String::repeatedString("x", 60)).length() == 24, "at most 24"); CHECK(ClockedToneProcessor::cleanPresetName("///").isEmpty(), "nothing left");
+        const auto odd = juce::String::fromUTF8("Na\xc3\xafve & t\xc5\x8dne #1 100%"); CHECK(p.saveUserPreset(odd, err) && p.getPresetName() == odd, "accents and signs: %s", p.getPresetName().toRawUTF8()); bool listed = false; for (auto& u : p.listUserPresets()) listed = listed || u.name == odd; CHECK(listed && p.loadUserPreset(odd), "listed and loaded");
+        // a renamed file is a renamed preset; delete
+        for (auto& u : p.listUserPresets()) if (u.name == "Test 4") u.file.moveFileTo(folder.getChildFile("Renamed.clockedtone")); CHECK(p.loadUserPreset("Renamed") && !p.loadUserPreset("Test 4"), "renamed in Finder"); CHECK(p.getPresetName() == "Renamed", "a preset that is not there changes nothing");
+        const auto sound = theSound(p); const auto k = p.listUserPresets().size(); CHECK(p.deleteUserPreset("Renamed") && p.listUserPresets().size() == k - 1 && !p.userPresetExists("Renamed"), "deleted"); CHECK(theSound(p) == sound && p.getPresetKind() == Kind::None && p.hasUnsavedChanges(), "what is playing stays, and counts as not saved"); CHECK(!p.deleteUserPreset("Renamed"), "only once");
+        // files that are not what they should be
+        folder.getChildFile("junk.clockedtone").replaceWithText("not a preset"); folder.getChildFile("other.clockedtone").replaceWithText("<other/>"); folder.getChildFile("empty.clockedtone").create(); const auto s0 = theSound(p); for (auto* x : {"junk", "other", "empty", "missing", ""}) CHECK(!p.loadUserPreset(x) && theSound(p) == s0, "%s does nothing", x);
+        folder.getChildFile("sparse.clockedtone").replaceWithText("<clockedTonePreset melody='60:100,zz,r:5' transpose='99,-3' keys='9999'><control id='seq_play' value='1'/><control id='seq_gate' value='1e30'/><control id='nope' value='1'/><control id='seq_swing' value='nan'/><control id='tr_steps' value='3'/></clockedTonePreset>");
+        a.set("seq_play", 0); CHECK(p.loadUserPreset("sparse") && a.get("seq_play") < 0.5f && a.get("seq_gate") == 1.0f && a.get("tr_steps") == 3.0f && a.get("tr_every") == 16.0f && p.transposer().interval(0) == 24 && !p.isPresetModified(), "a hand-written one: what it says, within the limits, the rest at the defaults");
+        const auto good = [&] { p.loadFactoryPreset(9); p.saveUserPreset("good", err); return folder.getChildFile("good.clockedtone").loadFileAsString(); }();
+        for (int run = 0; run < 300; ++run) { auto t = good.toStdString(); for (int i = 0; i < 8; ++i) t[rng() % t.size()] = (char) (32 + rng() % 90); if (run % 3 == 0) t.resize(rng() % t.size()); folder.getChildFile("bad.clockedtone").replaceWithText(t); Rig x; x.p.setPresetFolder(folder); x.p.loadUserPreset("bad"); x.h.playing = true; x.quarters(1); x.h.playing = false; x.block(64); CHECK(x.nothingLeftOn(), "a damaged preset"); }
+        // no folder to write to
+        const auto blocked = folder.getChildFile("a file"); blocked.replaceWithText("x"); p.setPresetFolder(blocked); CHECK(!p.saveUserPreset("x", err) && err.isNotEmpty(), "says so when it cannot save"); p.setPresetFolder(folder);
+    }
+
+    std::printf("a project remembers its preset, and does not need its file\n");
+    {
+        folder.deleteRecursively(); juce::String err; Rig a; a.p.setPresetFolder(folder); a.p.loadFactoryPreset(5); a.set("seq_gate", 0.33f); a.p.saveUserPreset("Mine", err); auto m = save(a.p); folder.deleteRecursively();
+        Rig b; b.p.setPresetFolder(folder); b.p.setStateInformation(m.getData(), (int) m.getSize()); CHECK(b.p.getPresetName() == "Mine" && !b.p.isPresetModified() && theSound(b.p) == theSound(a.p) && asText(save(b.p)) == asText(m), "same name, not changed, same sound");
+        b.set("seq_gate", 0.5f); m = save(b.p); Rig c; c.p.setStateInformation(m.getData(), (int) m.getSize()); CHECK(c.p.getPresetName() == "Mine" && c.p.isPresetModified(), "changed stays changed");
+        a.p.loadInit(); m = save(a.p); c.p.setStateInformation(m.getData(), (int) m.getSize()); CHECK(c.p.getPresetKind() == Kind::Init && !c.p.isPresetModified(), "INIT");
+        for (int i = 0; i < 12; ++i) { a.p.loadFactoryPreset(i); m = save(a.p); c.p.setStateInformation(m.getData(), (int) m.getSize()); CHECK(c.p.getPresetName() == FactoryPresets::kAll[i].name && !c.p.isPresetModified(), "%s", FactoryPresets::kAll[i].name); }
+    }
+
+    std::printf("pattern and settings change together, while the notes run\n");
+    {
+        folder.deleteRecursively(); juce::String err; Rig r; auto& p = r.p; p.setPresetFolder(folder);
+        // A plays C#3 loud or not at all; B plays C#4, snapped down to C4, plus 12 = C5, quiet. Any mixture gives another note.
+        p.loadInit(); p.sequencer().deserialize("61:120"); p.clearTranspose(); r.set("seq_div", 3); r.set("tr_on", 0); r.set("tr_every", 5); CHECK(p.saveUserPreset("A", err), "A");
+        p.loadInit(); p.sequencer().deserialize("73:40,73:40"); for (int i = 0; i < 8; ++i) p.transposer().setInterval(i, 12); r.set("seq_div", 7); r.set("seq_scale", 1); r.set("seq_gate", 1); r.set("tr_moves", 1); p.setKeyTranspose(3); r.set("seq_octmode", 3); CHECK(p.saveUserPreset("B", err), "B");
+        p.loadUserPreset("A"); r.h.playing = true; r.h.bpm = 240; std::atomic<bool> stop{false}; int swaps = 0;
+        std::thread audio([&] { while (!stop.load()) { r.block(64); if (r.h.ppq > 64) r.h.ppq = 0; } });
+        const auto end = juce::Time::getMillisecondCounter() + 2500; while (juce::Time::getMillisecondCounter() < end) { CHECK(p.loadUserPreset(++swaps % 2 ? "B" : "A"), "loads"); if (swaps % 7 == 0) juce::Thread::sleep(1); }
+        stop = true; audio.join(); r.h.playing = false; r.block(64); CHECK(r.nothingLeftOn(), "nothing left on");
+        int as = 0, bs = 0, mixed = 0; for (auto& e : r.ev) if (e.on) { if (e.note == 61 && e.vel == 120) ++as; else if (e.note == 84 && e.vel == 40) ++bs; else ++mixed; }
+        CHECK(as > 100 && bs > 100 && mixed == 0, "%d loads: %d of A, %d of B, %d mixed", swaps, as, bs, mixed); std::printf("  %d loads, %d + %d notes, %d mixed\n", swaps, as, bs, mixed);
+    }
+    folder.deleteRecursively();
+}
+
+int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && juce::String(argv[1]) == "--write-build1") { writeBuild1(juce::File::getCurrentWorkingDirectory().getChildFile(argv[2])); return 0; }
     std::printf("what it is\n");
     {
         Rig r;
@@ -162,6 +344,9 @@ int main()
         Rig z; z.p.setStateInformation("nonsense", 8); CHECK(z.p.isInit(), "nonsense is ignored");
     }
 
+    std::printf("projects saved by build 1 open and play the same\n"); checkBuild1();
+    checkPresets();
+
     std::printf("slots and INIT\n");
     {
         Rig r; auto& p = r.p; p.copyPatternSlot(0, 4); CHECK(p.patternSlotHasSteps(4) && !p.patternSlotHasSteps(3), "copy"); p.selectPatternSlot(4); p.sequencer().setNote(0, 80); p.selectPatternSlot(0);
@@ -190,7 +375,7 @@ int main()
                     case 6: r.h.ppq = (double) (rng() % 64) / 4; break;                 case 7: { const int n = 30 + (int) (rng() % 60); const bool on = !held[n]; held[n] = on; in = key(n, on, (int) (rng() % 32)); break; }
                     case 8: r.p.setSeqRecording(rng() % 5 == 0); break;                 case 9: r.p.copyPatternSlot((int) (rng() % 16), (int) (rng() % 16)); break;
                     case 10: r.p.requestStep1(); r.p.transposer().requestStep1(); break; case 11: r.h.bpm = 30 + (double) (rng() % 250); break;
-                    case 12: if (rng() % 6 == 0) { auto s = save(r.p); r.p.setStateInformation(s.getData(), (int) s.getSize()); } break; case 13: r.p.randomizePattern(); break;
+                    case 12: if (rng() % 6 == 0) { auto s = save(r.p); r.p.setStateInformation(s.getData(), (int) s.getSize()); } break; case 13: if (rng() % 2) r.p.randomizePattern(); else if (rng() % 5) r.p.loadFactoryPreset((int) (rng() % 12)); else r.p.loadInit(); break;
                 }
                 r.block(32 + (int) (rng() % 1500), in, rng() % 15 == 0);
             }
@@ -207,7 +392,7 @@ int main()
         while (juce::Time::getMillisecondCounter() < end)
         {
             r.p.requestPatternSlot((int) (rng() % 16)); r.p.setChain(rng() % 2); r.p.setSlotAtLoopEnd(rng() % 2); r.p.copyPatternSlot((int) (rng() % 16), (int) (rng() % 16)); r.p.selectTransposeSlot((int) (rng() % 8)); r.p.copyTransposeSlot((int) (rng() % 8), (int) (rng() % 8));
-            r.p.sequencer().toggleRest((int) (rng() % 32)); r.p.sequencer().setNote((int) (rng() % 32), 40 + (int) (rng() % 40)); r.p.transposer().setInterval((int) (rng() % 8), (int) (rng() % 25) - 12); (void) save(r.p); (void) r.p.adder(); (void) r.p.isInit();
+            r.p.sequencer().toggleRest((int) (rng() % 32)); r.p.sequencer().setNote((int) (rng() % 32), 40 + (int) (rng() % 40)); r.p.transposer().setInterval((int) (rng() % 8), (int) (rng() % 25) - 12); (void) save(r.p); (void) r.p.adder(); (void) r.p.isInit(); if (rng() % 20 == 0) r.p.loadFactoryPreset((int) (rng() % 12)); (void) r.p.isPresetModified();
         }
         stop = true; audio.join(); r.h.playing = false; r.block(64); CHECK(r.nothingLeftOn(), "nothing left on");
     }

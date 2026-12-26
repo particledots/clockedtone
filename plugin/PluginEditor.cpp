@@ -127,15 +127,12 @@ ClockedToneEditor::ClockedToneEditor(ClockedToneProcessor& p)
     addAndMakeVisible(trRing_);
 
     // ---- header ----
-    for (auto* b : {&presetPrev_, &presetNext_, &presetSave_}) { addAndMakeVisible(*b); b->setEnabled(false); } // factory presets and SAVE come with milestone 2
+    for (auto* b : {&presetPrev_, &presetNext_, &presetSave_}) addAndMakeVisible(*b);
+    presetPrev_.onClick = [this] { stepPreset(-1); };
+    presetNext_.onClick = [this] { stepPreset(1); };
+    presetSave_.onClick = [this] { savePreset(); };
     presetBox_.setName("Preset");
-    presetBox_.addItem("INIT", 1);
     presetBox_.setTextWhenNothingSelected("PRESET");
-    presetBox_.onChange = [this] {
-        if (presetBox_.getSelectedId() != 1) return;
-        ask("LOAD INIT?", "All settings go back to how they started, and the starting patterns replace the melody and transpose patterns that are playing now.",
-            "LOAD", [this] { proc_.loadInit(); refreshPreset(); }, [this] { refreshPreset(); });
-    };
     addAndMakeVisible(presetBox_);
     zoomBox_.setName("Zoom");
     for (int z : WindowSize::kZooms) zoomBox_.addItem("ZOOM " + juce::String(z) + "%", z);
@@ -359,11 +356,160 @@ void ClockedToneEditor::timerCallback()
     refreshPreset();
 }
 
+// ---- presets -----------------------------------------------------------------------------------------------------------------------
+// The box shows the preset that was loaded or saved last; "* name" in gold means that something has been changed since.
 void ClockedToneEditor::refreshPreset()
 {
-    if (presetBox_.isPopupActive() || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) return;
-    const int want = proc_.isInit() ? 1 : 0;
-    if (presetBox_.getSelectedId() != want) presetBox_.setSelectedId(want, juce::dontSendNotification);
+    using K = ClockedToneProcessor::PresetKind;
+    const auto kind = proc_.getPresetKind();
+    const bool changed = proc_.isPresetModified();
+    juce::String shown;
+    if (kind == K::Init || (kind == K::None && proc_.isInit())) shown = "INIT";
+    else if (kind != K::None) shown = proc_.getPresetName();
+    if (changed) shown = "* " + shown;
+    if (presetBox_.getText() != shown) presetBox_.setText(shown, juce::dontSendNotification);
+    const auto colour = changed ? goldText() : text();
+    if (presetBox_.findColour(juce::ComboBox::textColourId) != colour) presetBox_.setColour(juce::ComboBox::textColourId, colour);
+}
+
+juce::PopupMenu ClockedToneEditor::presetMenu() const
+{
+    using K = ClockedToneProcessor::PresetKind;
+    const auto kind = proc_.getPresetKind();
+    const auto name = proc_.getPresetName();
+    menuPresets_ = proc_.listUserPresets();
+    juce::PopupMenu m;
+    m.addItem(kMenuInit, "INIT", true, kind == K::Init);
+    m.addSectionHeader("FACTORY");
+    for (int i = 0; i < ClockedToneProcessor::numFactoryPresets(); ++i)
+        m.addItem(kMenuFactory + i, ClockedToneProcessor::factoryPresetName(i), true, kind == K::Factory && name == ClockedToneProcessor::factoryPresetName(i));
+    m.addSectionHeader("MY PRESETS");
+    bool canDelete = false;
+    for (size_t i = 0; i < menuPresets_.size(); ++i)
+    {
+        const bool current = kind == K::User && name.equalsIgnoreCase(menuPresets_[i].name);
+        canDelete = canDelete || current;
+        m.addItem(kMenuUser + (int) i, menuPresets_[i].name, true, current);
+    }
+    if (menuPresets_.empty()) m.addItem(-1, "None yet: press SAVE", false, false);
+    m.addSeparator();
+    m.addItem(kMenuDelete, canDelete ? "DELETE \"" + name + "\"" : juce::String("DELETE (load one of yours first)"), canDelete, false);
+    m.addItem(kMenuShow, "SHOW MY PRESETS");
+    return m;
+}
+
+void ClockedToneEditor::PresetBox::showPopup()
+{
+    auto menu = editor.presetMenu();
+    auto& lf = getLookAndFeel();
+    menu.setLookAndFeel(&lf);
+    juce::Component::SafePointer<PresetBox> self(this);
+    juce::Label place; // (the look only takes the row height from it)
+    place.setBounds(getLocalBounds());
+    menu.showMenuAsync(lf.getOptionsForComboBoxPopupMenu(*this, place).withInitiallySelectedItem(0), [self](int id) {
+        if (self == nullptr) return;
+        self->hidePopup();
+        if (id > 0) self->editor.presetMenuChosen(id);
+    });
+}
+
+void ClockedToneEditor::presetMenuChosen(int id)
+{
+    if (id == kMenuDelete) deletePreset();
+    else if (id == kMenuShow)
+    {
+        const auto folder = proc_.getPresetFolder();
+        folder.createDirectory();
+        const auto mine = proc_.listUserPresets();
+        if (mine.empty()) folder.startAsProcess(); else mine.front().file.revealToUser();
+    }
+    else loadPreset(id);
+}
+
+void ClockedToneEditor::loadPreset(int id)
+{
+    juce::String name = "INIT";
+    if (id >= kMenuUser)
+    {
+        if (id - kMenuUser >= (int) menuPresets_.size()) return;
+        name = menuPresets_[(size_t) (id - kMenuUser)].name;
+    }
+    else if (id >= kMenuFactory) name = ClockedToneProcessor::factoryPresetName(id - kMenuFactory);
+
+    auto load = [this, id, name] {
+        bool ok = true;
+        if (id >= kMenuUser) ok = proc_.loadUserPreset(name);
+        else if (id >= kMenuFactory) ok = proc_.loadFactoryPreset(id - kMenuFactory);
+        else proc_.loadInit();
+        if (!ok) say("PRESET", "\"" + name + "\" could not be loaded. Its file may have been moved or changed. Nothing here has changed.");
+        rings_.refresh();
+        refreshSlots();
+        refreshTransposeSlots();
+        refreshPreset();
+    };
+    if (!proc_.hasUnsavedChanges()) { load(); return; }
+    ask("LOAD " + name.toUpperCase() + "?",
+        "What is playing now has not been saved as a preset. Loading replaces melody pattern " + juce::String(proc_.getPatternSlot() + 1) + ", transpose pattern "
+            + juce::String(proc_.getTransposeSlot() + 1) + " and the settings.", "LOAD", load);
+}
+
+void ClockedToneEditor::stepPreset(int direction)
+{
+    using K = ClockedToneProcessor::PresetKind;
+    menuPresets_ = proc_.listUserPresets();
+    std::vector<int> order{kMenuInit};
+    for (int i = 0; i < ClockedToneProcessor::numFactoryPresets(); ++i) order.push_back(kMenuFactory + i);
+    for (size_t i = 0; i < menuPresets_.size(); ++i) order.push_back(kMenuUser + (int) i);
+    const auto kind = proc_.getPresetKind();
+    const auto name = proc_.getPresetName();
+    int at = kind == K::Init || (kind == K::None && proc_.isInit()) ? 0 : -1;
+    for (int i = 0; kind == K::Factory && i < ClockedToneProcessor::numFactoryPresets(); ++i) if (ClockedToneProcessor::factoryPresetName(i) == name) at = 1 + i;
+    for (size_t i = 0; kind == K::User && i < menuPresets_.size(); ++i) if (menuPresets_[i].name.equalsIgnoreCase(name)) at = 1 + ClockedToneProcessor::numFactoryPresets() + (int) i;
+    const int n = (int) order.size();
+    loadPreset(order[(size_t) (at < 0 ? (direction > 0 ? 0 : n - 1) : (at + direction + n) % n)]);
+}
+
+void ClockedToneEditor::savePreset()
+{
+    auto* w = new juce::AlertWindow("SAVE PRESET", "The melody pattern, the transpose pattern and the settings, as they are now. Name:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("name", proc_.suggestPresetName());
+    if (auto* e = w->getTextEditor("name")) { e->setInputRestrictions(ClockedToneProcessor::kPresetNameLength); e->selectAll(); }
+    w->addButton("SAVE", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("CANCEL", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<ClockedToneEditor> self(this);
+    juce::Component::SafePointer<juce::AlertWindow> window(w);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([self, window](int r) {
+        if (r == 1 && self != nullptr && window != nullptr) self->savePresetAs(window->getTextEditorContents("name"));
+    }), true);
+}
+
+void ClockedToneEditor::savePresetAs(const juce::String& typed)
+{
+    const auto name = ClockedToneProcessor::cleanPresetName(typed);
+    auto save = [this, name] {
+        juce::String error;
+        if (!proc_.saveUserPreset(name, error)) say("NOT SAVED", error);
+        refreshPreset();
+    };
+    if (name.isNotEmpty() && proc_.userPresetExists(name) && !ClockedToneProcessor::isReservedPresetName(name))
+        ask("REPLACE PRESET?", "You already have a preset called \"" + name + "\". Replace it with what is playing now?", "REPLACE", save);
+    else save();
+}
+
+void ClockedToneEditor::deletePreset()
+{
+    if (proc_.getPresetKind() != ClockedToneProcessor::PresetKind::User) return;
+    const auto name = proc_.getPresetName();
+    ask("DELETE PRESET?", "\"" + name + "\" goes to the Trash. What is playing now does not change.", "DELETE", [this, name] {
+        if (!proc_.deleteUserPreset(name)) say("NOT DELETED", "\"" + name + "\" could not be deleted. SHOW MY PRESETS opens its folder.");
+        refreshPreset();
+    });
+}
+
+void ClockedToneEditor::say(const juce::String& title, const juce::String& words)
+{
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions::makeOptionsOk(juce::MessageBoxIconType::NoIcon, title, words, "OK", this),
+                                 juce::ModalCallbackFunction::create([](int) {})); // (never without a callback: it could then wait here)
 }
 
 // ---- melody patterns -------------------------------------------------------------------------------------------------------------

@@ -26,6 +26,9 @@ class ClockedToneEditor : public juce::AudioProcessorEditor, private juce::Timer
     TransposeRing& transposeRing() { return trRing_; }
     AdderView& adderView() { return adder_; }
     ChancePanel& chancePanel() { return chancePanel_; }
+    juce::PopupMenu presetMenu() const;
+    void presetMenuChosen(int id);
+    static constexpr int kMenuInit = 1, kMenuFactory = 100, kMenuDelete = 900, kMenuShow = 901, kMenuUser = 1000;
 
   private:
     using APVTS = juce::AudioProcessorValueTreeState;
@@ -57,6 +60,12 @@ class ClockedToneEditor : public juce::AudioProcessorEditor, private juce::Timer
     void refreshChain();
     void refreshTransposeSlots();
     void refreshPreset();
+    void stepPreset(int direction);
+    void loadPreset(int menuId);                                 // asks first when that would lose something
+    void savePreset();
+    void savePresetAs(const juce::String& name);
+    void deletePreset();
+    void say(const juce::String& title, const juce::String& text);
     void setCopyMode(bool on);
     void setTransposeCopyMode(bool on);
     void slotClicked(int slot);
@@ -84,7 +93,15 @@ class ClockedToneEditor : public juce::AudioProcessorEditor, private juce::Timer
 
     // header
     juce::TextButton presetPrev_{"<"}, presetNext_{">"}, presetSave_{"SAVE"};
-    juce::ComboBox presetBox_, zoomBox_;
+    // a drop-down that shows the preset's name and opens the menu made for that moment (your own presets can come and go as files)
+    struct PresetBox : public juce::ComboBox
+    {
+        explicit PresetBox(ClockedToneEditor& e) : editor(e) {}
+        void showPopup() override;
+        ClockedToneEditor& editor;
+    };
+    PresetBox presetBox_{*this};
+    juce::ComboBox zoomBox_;
 
     // melody
     juce::TextButton lane_[7], page_[2];
@@ -115,6 +132,7 @@ class ClockedToneEditor : public juce::AudioProcessorEditor, private juce::Timer
     std::vector<Knob*> melodyKnobs_, trKnobs_, chanceKnobs_;
     std::vector<std::unique_ptr<APVTS::ComboBoxAttachment>> listAtt_;
     std::vector<std::unique_ptr<APVTS::ButtonAttachment>> switchAtt_;
+    mutable std::vector<ClockedToneProcessor::UserPreset> menuPresets_; // your presets as the menu last listed them
     int ticks_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ClockedToneEditor)

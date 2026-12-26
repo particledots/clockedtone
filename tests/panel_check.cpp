@@ -16,12 +16,13 @@ struct Host : juce::AudioPlayHead
     juce::Optional<PositionInfo> getPosition() const override { PositionInfo i; i.setIsPlaying(playing); i.setPpqPosition(ppq); i.setBpm(120.0); i.setTimeSignature(TimeSignature{4, 4}); return i; }
 };
 static juce::File scratch() { auto d = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("clockedtone_panel_check"); d.createDirectory(); return d; }
+static juce::File presetScratch() { return scratch().getChildFile("Presets"); }
 struct Win
 {
     Proc p; Host h; std::unique_ptr<ClockedToneEditor> ed;
     explicit Win(bool keepFile = false, juce::Rectangle<int> screen = {0, 0, 2560, 1400})
     {
-        const auto f = scratch().getChildFile("window.xml"); if (!keepFile) f.deleteFile(); p.setWindowFile(f); p.setScreenArea(screen);
+        const auto f = scratch().getChildFile("window.xml"); if (!keepFile) f.deleteFile(); p.setWindowFile(f); p.setScreenArea(screen); p.setPresetFolder(presetScratch());
         p.setPlayHead(&h); p.setRateAndBufferSizeDetails(48000, 512); p.prepareToPlay(48000, 512); open();
     }
     ~Win() { ed.reset(); p.setPlayHead(nullptr); }
@@ -43,6 +44,12 @@ template <class T> std::vector<T*> all(juce::Component& c, bool visibleOnly = tr
 static juce::TextButton* button(juce::Component& c, const juce::String& words, int nth = 0) { for (auto* b : all<juce::TextButton>(c)) if (b->getButtonText() == words && nth-- == 0) return b; return nullptr; }
 static void click(juce::TextButton* b) { CHECK(b != nullptr, "a button is missing"); if (b == nullptr) return; CHECK(b->isEnabled(), "%s is greyed out", b->getButtonText().toRawUTF8()); if (b->getClickingTogglesState()) b->setToggleState(b->getRadioGroupId() != 0 ? true : !b->getToggleState(), juce::dontSendNotification); if (b->onClick) b->onClick(); }
 static bool answer(int result) { pump(); auto* m = juce::ModalComponentManager::getInstance(); if (m->getNumModalComponents() == 0) return false; auto* c = m->getModalComponent(0); c->exitModalState(result); pump(); return true; }
+static juce::ComboBox* presetBox(juce::Component& c) { for (auto* b : all<juce::ComboBox>(c)) if (b->getName() == "Preset") return b; return nullptr; }
+static juce::AlertWindow* dialog() { pump(); return dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0)); }
+// as the desktop does it: the name field first, then the dialog around it
+static void pressKey(juce::AlertWindow& a, const juce::KeyPress& k) { if (!a.getTextEditor("name")->keyPressed(k)) static_cast<juce::Component&>(a).keyPressed(k); }
+static bool noDialog() { return dialog() == nullptr; }
+static bool menuHas(const juce::PopupMenu& m, int id, const juce::String& words, bool enabled = true, bool ticked = false) { for (juce::PopupMenu::MenuItemIterator i(m); i.next();) { auto& t = i.getItem(); if (t.itemID == id) return t.text == words && t.isEnabled == enabled && t.isTicked == ticked; } return false; }
 static juce::MouseEvent mouse(juce::Component& c, juce::Point<float> at, juce::Point<float> down, int clicks = 1)
 {
     return {juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, juce::Time(), down, juce::Time(), clicks, at != down};
@@ -129,6 +136,14 @@ int main(int argc, char** argv)
         const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]); dir.createDirectory(); int n = 0;
         auto write = [&](const juce::Image& im, const juce::String& name) { auto f = dir.getChildFile(name + ".png"); f.deleteFile(); juce::FileOutputStream o(f); juce::PNGImageFormat().writeImageToStream(im, o); };
         Win w; states(w, [&](const char* st) { write(w.picture(1.5f), juce::String(++n).paddedLeft('0', 2) + " " + st); });
+        {
+            presetScratch().deleteRecursively(); Win v; juce::String err; for (auto* x : {"Low tide", "My preset 1", "Glass bells for Sunday am"}) { v.p.loadFactoryPreset(3); v.p.saveUserPreset(x, err); }
+            v.refresh(); write(v.picture(1.5f), "preset own"); v.p.loadFactoryPreset(6); v.h.ppq = 32; v.play(1.1); v.set("seq_gate", 0.4f); v.refresh(); write(v.picture(1.5f), "preset factory, changed");
+            v.p.loadUserPreset("Low tide"); v.refresh(); v.ed->addToDesktop(0); v.ed->setTopLeftPosition(0, 0); presetBox(*v.ed)->showPopup();
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i) if (auto* c = juce::Desktop::getInstance().getComponent(i)) if (c != v.ed.get()) write(c->createComponentSnapshot(c->getLocalBounds(), true, 1.5f), "preset menu");
+            juce::PopupMenu::dismissAllActiveMenus(); pump(300); click(button(*v.ed, "SAVE")); if (auto* a = dialog()) write(a->createComponentSnapshot(a->getLocalBounds(), true, 1.5f), "dialog save"); answer(1); if (auto* a = dialog()) write(a->createComponentSnapshot(a->getLocalBounds(), true, 1.5f), "dialog replace"); answer(0);
+            v.set("seq_gate", 0.7f); v.refresh(); click(button(*v.ed, ">")); if (auto* a = dialog()) write(a->createComponentSnapshot(a->getLocalBounds(), true, 1.5f), "dialog load"); answer(0); v.ed->removeFromDesktop(); presetScratch().deleteRecursively();
+        }
         Win z; z.h.ppq = 32; z.play(2.6); for (int pc : {60, 90, 150}) { z.size(pc); write(z.picture(), "zoom " + juce::String(pc)); }
         return 0;
     }
@@ -196,8 +211,45 @@ int main(int argc, char** argv)
         w.refresh(); click(button(ed, "COPY", 1)); click(button(ed, "2", 1)); CHECK(w.p.transposeSlotUsed(1), "transpose COPY"); click(button(ed, "2", 1)); CHECK(w.p.getTransposeSlot() == 1, "transpose slot 2"); click(button(ed, "CLEAR", 1)); CHECK(!w.p.transposeSlotUsed(1), "transpose CLEAR"); click(button(ed, "RANDOM", 1)); CHECK(w.p.transposeSlotUsed(1), "transpose RANDOM");
         click(button(ed, "OFF")); w.refresh(); CHECK(w.p.getChain() && button(ed, "ON") != nullptr, "CHAIN"); click(button(ed, "AT LOOP END")); CHECK(w.p.getSlotAtLoopEnd(), "AT LOOP END"); w.p.setKeyTranspose(5); click(button(ed, "RESET")); CHECK(w.p.getKeyTranspose() == 0, "RESET");
         CHECK(!button(ed, "PLAY")->isEnabled() && !button(ed, "RETRIG")->isEnabled() && !button(ed, "RETRIG", 1)->isEnabled(), "Free-sync buttons are grey in Logic sync"); w.set("seq_sync", 0); w.refresh(); CHECK(button(ed, "PLAY")->isEnabled() && button(ed, "RETRIG")->isEnabled() && button(ed, "RETRIG", 1)->isEnabled(), "and work in Free sync");
-        for (auto* b : all<juce::ComboBox>(ed)) if (b->getName() == "Preset") { w.refresh(); CHECK(b->getSelectedId() == 0, "not INIT any more"); b->setSelectedId(1, juce::sendNotificationSync); CHECK(answer(1), "INIT asks"); CHECK(w.p.isInit(), "INIT"); }
         for (auto* b : all<juce::ComboBox>(ed)) if (b->getName() == "Slot plays") { b->setSelectedId(5, juce::sendNotificationSync); CHECK(w.p.getSlotRepeats(w.p.getPatternSlot()) == 5, "slot plays"); }
+    }
+
+    std::printf("presets: the menu, < and >, SAVE, replace, delete\n");
+    {
+        using E = ClockedToneEditor; using K = Proc::PresetKind; presetScratch().deleteRecursively();
+        Win w; auto& ed = *w.ed; auto& p = w.p; auto shown = [&] { w.refresh(); return presetBox(ed)->getText(); }; auto choose = [&](int id) { (void) ed.presetMenu(); ed.presetMenuChosen(id); };
+        CHECK(shown() == "INIT", "a new one shows INIT"); auto m = ed.presetMenu(); CHECK(m.getNumItems() == 1 + 12 + 1 + 2 + 2, "INIT, 12, 'none yet', DELETE, SHOW and two headings: %d", m.getNumItems());
+        CHECK(menuHas(m, E::kMenuInit, "INIT", true, true) && menuHas(m, E::kMenuFactory, "Rack Patch") && menuHas(m, E::kMenuFactory + 11, "Weather") && menuHas(m, E::kMenuDelete, "DELETE (load one of yours first)", false) && menuHas(m, E::kMenuShow, "SHOW MY PRESETS"), "the menu");
+        for (int i = 0; i < 12; ++i) { click(button(ed, ">")); CHECK(noDialog(), "> asks nothing"); CHECK(shown() == Proc::factoryPresetName(i), "> %d: %s", i, shown().toRawUTF8()); }
+        click(button(ed, ">")); CHECK(shown() == "INIT", "round to INIT"); click(button(ed, "<")); CHECK(shown() == "Weather", "< goes back round"); choose(E::kMenuFactory + 4); CHECK(shown() == "Seven Drift" && noDialog() && menuHas(ed.presetMenu(), E::kMenuFactory + 4, "Seven Drift", true, true), "chosen in the menu");
+        // SAVE with the name that is there already: no typing needed
+        w.set("seq_gate", 0.9f); CHECK(shown() == "* Seven Drift", "changed: %s", shown().toRawUTF8()); click(button(ed, "SAVE")); auto* d = dialog(); CHECK(d != nullptr && d->getTextEditorContents("name") == "My preset 1", "SAVE suggests a name"); CHECK(answer(1), "SAVE"); CHECK(noDialog() && shown() == "My preset 1" && p.userPresetExists("My preset 1"), "saved: %s", shown().toRawUTF8());
+        click(button(ed, "SAVE")); if (auto* a = dialog()) a->getTextEditor("name")->setText("Low tide"); answer(0); CHECK(!p.userPresetExists("Low tide") && shown() == "My preset 1", "CANCEL saves nothing"); click(button(ed, "SAVE")); if (auto* a = dialog()) a->getTextEditor("name")->setText(" Low/ tide "); answer(1); CHECK(p.userPresetExists("Low tide") && shown() == "Low tide", "typed: %s", shown().toRawUTF8());
+        // the return and escape keys
+        click(button(ed, "SAVE")); if (auto* a = dialog()) { a->getTextEditor("name")->setText("By key"); pressKey(*a, juce::KeyPress(juce::KeyPress::returnKey)); } pump(); CHECK(p.userPresetExists("By key") && shown() == "By key", "return"); click(button(ed, "SAVE")); if (auto* a = dialog()) { a->getTextEditor("name")->setText("Not this"); pressKey(*a, juce::KeyPress(juce::KeyPress::escapeKey)); } pump(); CHECK(noDialog() && !p.userPresetExists("Not this"), "escape");
+        // a replacement asks; a built-in name is refused
+        w.set("seq_gate", 0.2f); const auto n = p.listUserPresets().size(); click(button(ed, "SAVE")); CHECK(dialog() != nullptr && dialog()->getTextEditorContents("name") == "By key", "suggests the loaded one"); answer(1); CHECK(answer(0) && shown() == "* By key", "REPLACE? CANCEL"); click(button(ed, "SAVE")); answer(1); CHECK(answer(1) && shown() == "By key" && p.listUserPresets().size() == n, "REPLACE");
+        for (auto* x : {"Rack Patch", "init", "  "}) { click(button(ed, "SAVE")); if (auto* a = dialog()) a->getTextEditor("name")->setText(x); answer(1); CHECK(!noDialog(), "'%s' is refused", x); answer(1); CHECK(p.listUserPresets().size() == n && noDialog(), "and not saved"); }
+        // loading asks when something would be lost
+        const auto sound = [&] { return p.sequencer().serialize() + p.transposer().serialize(); }; p.sequencer().toggleRest(0); auto was = sound(); click(button(ed, ">")); CHECK(dialog() != nullptr, "> asks"); answer(0); CHECK(sound() == was && shown() == "* By key", "CANCEL changes nothing"); choose(E::kMenuInit); CHECK(answer(1) && shown() == "INIT" && p.isInit(), "LOAD INIT");
+        choose(E::kMenuUser); CHECK(shown() == "By key", "mine, by name: %s", shown().toRawUTF8()); click(button(ed, ">")); CHECK(shown() == "Low tide", "> goes on to the next of mine"); click(button(ed, ">")); click(button(ed, ">")); CHECK(shown() == "INIT", "and round");
+        // the pattern lights follow
+        choose(E::kMenuFactory + 9); w.refresh(); CHECK(w.p.sequencer().length() == 32 && noDialog(), "Long Story has 32 steps");
+        // delete
+        choose(E::kMenuUser); m = ed.presetMenu(); CHECK(menuHas(m, E::kMenuDelete, "DELETE \"By key\"") && menuHas(m, E::kMenuUser, "By key", true, true), "DELETE names it"); was = sound(); choose(E::kMenuDelete); CHECK(answer(0) && p.userPresetExists("By key"), "CANCEL keeps it"); choose(E::kMenuDelete); CHECK(answer(1) && !p.userPresetExists("By key") && sound() == was && shown().isEmpty() && noDialog(), "deleted, and it plays on");
+        choose(E::kMenuFactory); CHECK(answer(1), "what was deleted counts as not saved"); CHECK(shown() == "Rack Patch", "loaded");
+        // a file that has gone since the menu was opened
+        (void) ed.presetMenu(); presetScratch().deleteRecursively(); was = sound(); ed.presetMenuChosen(E::kMenuUser); CHECK(!noDialog(), "says so"); answer(1); CHECK(sound() == was && shown() == "Rack Patch", "and changes nothing");
+        // with an old project (no preset in it)
+        w.set("seq_gate", 0.77f); juce::MemoryBlock b; p.getStateInformation(b); auto x = juce::AudioProcessor::getXmlFromBinary(b.getData(), (int) b.getSize()); for (auto* id : {"presetKind", "presetName", "presetData"}) x->removeAttribute(id); juce::AudioProcessor::copyXmlToBinary(*x, b); p.setStateInformation(b.getData(), (int) b.getSize()); CHECK(shown().isEmpty() && p.getPresetKind() == K::None, "an old project shows PRESET"); was = sound(); click(button(ed, ">")); CHECK(answer(0) && sound() == was, "and is not replaced without asking");
+        // the menu opens and closes on the window itself, and the window can be closed with it, or a dialog, open
+        // (without the keyboard focus, as on a build server, a menu may close itself at once: closed again is what counts)
+        auto press = [&](E& e) { auto* b = presetBox(e); b->mouseDown(mouse(*b, {20, 8}, {20, 8})); };
+        for (int i = 0; i < 3; ++i) { press(ed); CHECK(presetBox(ed)->isPopupActive(), "a click opens the menu (%d)", i); pump(60); juce::PopupMenu::dismissAllActiveMenus(); pump(300); CHECK(!presetBox(ed)->isPopupActive(), "and it can be opened again"); }
+        press(ed); pump(20); w.open(); pump(60); juce::PopupMenu::dismissAllActiveMenus(); pump(100); click(button(*w.ed, "SAVE")); w.open(); answer(1); pump(60); juce::ModalComponentManager::getInstance()->cancelAllModalComponents(); pump(60);
+        // every factory name fits its box, with the * too
+        for (int pc : WindowSize::kZooms) { Win z; z.size(pc); const float sc = (float) z.ed->getWidth() / E::kW; const float room = 150 * sc - juce::roundToInt(10 * sc) - juce::roundToInt(20 * sc) - 1; for (int i = 0; i < 12; ++i) { const auto t = "* " + Proc::factoryPresetName(i); CHECK(PdStyle::widthOf(t, PdStyle::fitted(t, room, 11 * sc, 0.4f * sc)) <= room + 0.5f, "%d%%: %s", pc, t.toRawUTF8()); } }
+        presetScratch().deleteRecursively();
     }
 
     std::printf("the adder shows what is played\n");

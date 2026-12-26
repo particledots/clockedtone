@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Raise the version with every build that is handed out: macOS and Logic only refresh what they remember about a plugin when it goes up.
-project(ClockedTone VERSION 0.1.0 LANGUAGES C CXX)
+project(ClockedTone VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(CT_ENGINE_ONLY "Only the engine and its tests (no JUCE, no plugin)" OFF)
@@ -38,7 +38,7 @@ juce_add_binary_data(CTFonts NAMESPACE CTFontData HEADER_NAME CTFontData.h SOURC
   plugin/Fonts/SpaceGrotesk-Regular.ttf plugin/Fonts/SpaceGrotesk-Medium.ttf plugin/Fonts/Marcellus-Regular.ttf)
 set_target_properties(CTFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
-set(CT_SOURCES plugin/PluginProcessor.cpp plugin/PluginEditor.cpp plugin/PanelLook.cpp plugin/Views.cpp)
+set(CT_SOURCES plugin/PluginProcessor.cpp plugin/PluginPresets.cpp plugin/PluginEditor.cpp plugin/PanelLook.cpp plugin/Views.cpp)
 set(CT_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 # The names and codes are fixed: Logic finds the plugin in saved projects by them.

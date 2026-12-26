@@ -95,9 +95,10 @@ ClockedToneProcessor::ClockedToneProcessor()
       apvts(*this, nullptr, "ClockedTone", createLayout())
 {
     static_assert(sizeof(kIds) / sizeof(kIds[0]) == kNumParams);
-    for (size_t i = 0; i < (size_t) kNumParams; ++i) { raw_[i] = apvts.getRawParameterValue(kIds[i]); jassert(raw_[i] != nullptr); }
+    for (size_t i = 0; i < (size_t) kNumParams; ++i) { raw_[i] = apvts.getRawParameterValue(kIds[i]); params_[i] = apvts.getParameter(kIds[i]); jassert(raw_[i] != nullptr && params_[i] != nullptr); }
     seq_.deserialize(initMelody());
     transposer().deserialize(initTranspose());
+    presetData_ = initData();
 }
 
 bool ClockedToneProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -175,9 +176,14 @@ void ClockedToneProcessor::run(juce::MidiBuffer& midi, int numSamples, bool bypa
             if (auto sig = pos->getTimeSignature())
                 if (sig->numerator > 0 && sig->denominator > 0) host.quartersPerBar = 4.0 * sig->numerator / sig->denominator;
         }
-    SeqSettings s = readSettings();
-    if (bypassed) { s.play = false; s.followHost = false; } // not running: a sounding note is ended, nothing new starts
-    const int numEvents = seq_.process(sampleRate_, numSamples, host, s, events_, kEventCapacity);
+    SeqSettings s;
+    int numEvents = 0;
+    {
+        const juce::SpinLock::ScopedLockType l(swapLock_); // a preset is put in before or after this block, never in the middle
+        s = settingsFrozen_ ? frozen_ : readSettings();
+        if (bypassed) { s.play = false; s.followHost = false; } // not running: a sounding note is ended, nothing new starts
+        numEvents = seq_.process(sampleRate_, numSamples, host, s, events_, kEventCapacity);
+    }
 
     const bool keysTranspose = !bypassed && value(xpose) > 0.5f && !s.recording;
     out_.clear();
@@ -250,6 +256,7 @@ void ClockedToneProcessor::getStateInformation(juce::MemoryBlock& destData)
             else state.removeProperty(id, nullptr);
         }
     }
+    presetToState(state);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
 }
 
@@ -278,6 +285,7 @@ void ClockedToneProcessor::setStateInformation(const void* data, int sizeInBytes
     }
     setKeyTranspose((int) state.getProperty("transpose", 0));
     seq_.resetTransport();
+    presetFromState(state);
     if (auto* p = apvts.getParameter("seq_play")) p->setValueNotifyingHost(0.f); // never start by itself because a project was opened
 }
 
@@ -440,40 +448,19 @@ void ClockedToneProcessor::randomizeTranspose()
     for (int i = 0; i < Transposer::kSteps; ++i) transposer().setInterval(i, pool[(size_t) rd() % pool.size()]);
 }
 
-// ---- INIT -------------------------------------------------------------------------------------------------------------------
-void ClockedToneProcessor::loadInit()
-{
-    for (int i = 0; i < kNumParams; ++i)
-        if (i != play && i != sync && i != mute)
-            if (auto* p = apvts.getParameter(kIds[i]))
-                if (p->getValue() != p->getDefaultValue()) p->setValueNotifyingHost(p->getDefaultValue());
-    setKeyTranspose(0);
-    const juce::ScopedLock sl(slotLock_);
-    const ChainHold hold(*this);
-    std::string live;
-    syncSlotsLocked(&live, true);
-    if (live != initMelody()) { seq_.deserialize(initMelody()); seq_.restart(); }
-    transposer().deserialize(initTranspose());
-}
-
-bool ClockedToneProcessor::isInit() const
-{
-    for (int i = 0; i < kNumParams; ++i)
-        if (i != play && i != sync && i != mute)
-            if (auto* p = apvts.getParameter(kIds[i]))
-                if (std::abs(p->getValue() - p->getDefaultValue()) > 1e-5f) return false;
-    return keyTranspose_.load() == 0 && seq_.serialize() == initMelody() && seq_.transposer().serialize() == initTranspose();
-}
-
 // ---- the window's size ------------------------------------------------------------------------------------------------------
 juce::File ClockedToneProcessor::getWindowFile() const
 {
-    if (windowFileOverride_ != juce::File()) return windowFileOverride_;
+    return windowFileOverride_ != juce::File() ? windowFileOverride_ : dataFolder().getChildFile("window.xml");
+}
+
+juce::File ClockedToneProcessor::dataFolder() const
+{
     auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
 #if JUCE_MAC
     base = base.getChildFile("Application Support"); // JUCE gives ~/Library on the Mac
 #endif
-    return base.getChildFile("particledots").getChildFile("ClockedTone").getChildFile("window.xml");
+    return base.getChildFile("particledots").getChildFile("ClockedTone");
 }
 
 juce::Rectangle<int> ClockedToneProcessor::getScreenArea() const

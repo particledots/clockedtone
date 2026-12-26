@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (build 2, milestone 2)
+
+- Twelve factory presets, and the `<` and `>` buttons.
+- SAVE for your own presets: small files on the Mac, in the same menu, for any project. Replace, delete (to the Trash) and SHOW MY PRESETS.
+- A preset loads as a whole, also while playing: no note is played with half of the old and half of the new.
+- `* name` shows that something has changed since; loading asks first when that would be lost. The project remembers the name.
+- The full README.
+
+The 34 controls, the names, the codes and the window's layout are those of build 1. Projects saved with build 1 open and play the same: 24 of them,
+saved with the code of build 1, are compared note by note at every build.
+
 ## 0.1.0 (build 1, milestone 1)
 
 First build: the melody sequencer of dotriaconta-tone 0.31.1 (without its GRID, RING and 2 RINGS views: two rings of eight instead), the
