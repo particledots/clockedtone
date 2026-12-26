@@ -5,7 +5,8 @@ eight), the other moves it up and down by up to eight intervals, and an adder su
 patch (two linked sequencers, a third one transposing them, a precision adder). It is not a copy of any module and is not affiliated with
 any maker.
 
-**Status: build 1 (0.1.0), milestone 1. Built and checked automatically; not yet tested in Logic.**
+**Status: build 1 (0.1.0). Milestone 1 is finished: tested in Logic Pro on both test Macs on 25 December 2026, no issues.**
+Next is milestone 2: factory presets, saving your own presets (SAVE and the < > buttons are grey until then) and the full README.
 
 ## Use
 Software Instrument track > MIDI FX slot > Audio Units > particledots > Clocked Tone. Press Play in Logic.

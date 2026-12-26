@@ -9,4 +9,9 @@ control list (34).
 Different from dotriaconta-tone: starts on SYNC Logic with a pattern loaded; a transposing key's note-off is no longer sent; a note that is
 sounding when the plugin is bypassed is ended; a trackpad moves values in small steps.
 
-Tested in Logic: not yet.
+Tested in Logic by particledots on 25 December 2026, no issues found:
+- Macs: M4 Mac mini (macOS Tahoe, Logic Pro 11.2.2) and Intel Mac (macOS 12.7.8, Logic Pro 10.7.8).
+- It installs with the installer, the window fits the screen and looks like the approved picture.
+- The melody shifts once per phrase through all eight transpose steps, and keeps going through them in a two-bar cycle (Run on).
+- Every N steps, own clock, snap to scale, step editing and the melody DIVIDE work.
+- A saved project comes back as it was. No note hangs after Stop or bypass.
